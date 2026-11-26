@@ -280,7 +280,7 @@ func Write(path string, images []Image) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
 // matchImage returns the expected image that a container image reference points to.
