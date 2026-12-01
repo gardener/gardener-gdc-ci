@@ -35,7 +35,6 @@ var (
 	gardenerArtifactsVersion        = flag.String("gardener-artifacts-version", "", "The version string for Gardener artifacts")
 	releaseConfigurationFilePath    = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
 	continuousConfigurationFilePath = flag.String("continuous-configuration-file-path", "", "the path to the continuous configuration file")
-	virtualGardenProvider           = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 )
 
 const (
@@ -46,10 +45,9 @@ const (
 // TestShootClusterScaling is an integration test for scaling a Shoot's worker pool up and down.
 func TestShootClusterScaling(t *testing.T) {
 	releasePipelineCfg, err := loader.LoadConfig(loader.LoadConfigOptions{
-		ReleaseConfigPath:     *releaseConfigurationFilePath,
-		ContinuousConfigPath:  *continuousConfigurationFilePath,
-		GardenerVersion:       *gardenerArtifactsVersion,
-		VirtualGardenProvider: *virtualGardenProvider,
+		ReleaseConfigPath:    *releaseConfigurationFilePath,
+		ContinuousConfigPath: *continuousConfigurationFilePath,
+		GardenerVersion:      *gardenerArtifactsVersion,
 	})
 	if err != nil {
 		t.Fatalf("failed to load configuration: %v", err)

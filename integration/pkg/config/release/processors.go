@@ -18,8 +18,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
-	"os/exec"
 	"strings"
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
@@ -28,11 +26,9 @@ import (
 	globalnetworkingv1 "github.com/googlecloudplatform/google-distributed-cloud-apis/pkg/apis/public/global/networking/v1"
 	gdchnetworkingv1 "github.com/googlecloudplatform/google-distributed-cloud-apis/pkg/apis/public/networking/v1"
 	vmv1 "github.com/googlecloudplatform/google-distributed-cloud-apis/pkg/apis/public/virtualmachine/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -52,110 +48,6 @@ func init() {
 
 	utilruntime.Must(vmv1.AddToScheme(managementSchema))
 	utilruntime.Must(gdchnetworkingv1.AddToScheme(managementSchema))
-}
-
-// findGardenClusterFromGKEClustersPool searches the provided GKE clusters for a Garden deployment
-// that matches the given artifacts version annotation.
-//
-// Search order:
-//  1. If a Garden cluster with the target artifacts version annotation exists, return a client for it.
-//  2. If no matching cluster is found and allocateNewClusters is true, return the first Garden cluster without any annotations
-//     along with the garden object to be annotated later.
-//  3. If neither case applies, return an error.
-//
-// Returns:
-//   - A VirtualGardenConfig for the selected Garden cluster.
-//   - A client.WithWatch for the selected Runtime cluster.
-//   - The Garden object to be annotated (if applicable).
-//   - A boolean indicating if the Garden object needs to be annotated.
-//   - An error if no suitable cluster could be found.
-func findGardenClusterFromGKEClustersPool(ctx context.Context, runtimeClusters []config.RuntimeClusterConfig, gardenerArtifactsVersion string) (*config.VirtualGardenConfig, client.WithWatch, string, *operatorv1alpha1.Garden, bool, error) {
-	if len(runtimeClusters) == 0 {
-		return nil, nil, "", nil, false, fmt.Errorf("no user clusters found")
-	}
-
-	opts, ok := ctx.Value(optionsKey{}).(*LoadOptions)
-	if !ok {
-		return nil, nil, "", nil, false, fmt.Errorf("failed to get options from context")
-	}
-	allocateNewClusters := opts.AllocateNewClusters
-
-	clusterClients, err := getGKEClusterClients(runtimeClusters)
-	if err != nil {
-		return nil, nil, "", nil, false, fmt.Errorf("failed to get gke cluster clients: %w", err)
-	}
-
-	// Keep track of the first cluster found that has no annotations.
-	var unannotatedClusterClient client.WithWatch
-	var unannotatedGarden *operatorv1alpha1.Garden
-	var unannotatedClusterName string
-
-	for _, rc := range runtimeClusters {
-		clusterName := rc.Name
-		clusterClient, exists := clusterClients[clusterName]
-		if !exists {
-			return nil, nil, "", nil, false, fmt.Errorf("client not found for GKE cluster %q", clusterName)
-		}
-		gardenList := &operatorv1alpha1.GardenList{}
-		if err := clusterClient.List(ctx, gardenList); err != nil && !meta.IsNoMatchError(err) {
-			return nil, nil, "", nil, false, fmt.Errorf("failed to list Garden resources in cluster %q: %w\n", clusterName, err)
-		}
-
-		if len(gardenList.Items) == 0 {
-			if opts.AllowMissingGarden {
-				if unannotatedClusterClient == nil {
-					unannotatedClusterClient = clusterClient
-					unannotatedClusterName = clusterName
-				}
-				continue
-			}
-			return nil, nil, "", nil, false, fmt.Errorf("The cluster %q does not have a Garden cluster deployment\n", clusterName)
-		}
-
-		garden := gardenList.Items[0]
-		annotations := garden.GetAnnotations()
-
-		if foundCommitHash, ok := annotations[CommitHashAnnotation]; ok {
-			if foundCommitHash != gardenerArtifactsVersion {
-				continue
-			}
-			// The garden CR with the matching artifacts version annotation is found, return its garden client
-			virtualGardenConfig, err := config.GetGardenClient(ctx, clusterClient)
-			if err != nil {
-				if opts.AllowMissingGarden {
-					log.Printf("Warning: failed to get garden client from runtime cluster %s: %v. Proceeding with nil VirtualGardenConfig as AllowMissingGarden is enabled.", clusterName, err)
-					return nil, clusterClient, clusterName, nil, false, nil
-				}
-				return nil, nil, "", nil, false, fmt.Errorf("failed to get garden client from runtime cluster %s: %w", clusterName, err)
-			}
-			return virtualGardenConfig, clusterClient, clusterName, nil, false, nil
-		}
-		if unannotatedClusterClient == nil {
-			unannotatedClusterClient = clusterClient
-			unannotatedGarden = &garden
-			unannotatedClusterName = clusterName
-		}
-	}
-
-	// no garden CR with the matching artifacts version annotation was found,
-	// return the unannotated Garden CR and its garden client
-	if unannotatedClusterClient != nil && allocateNewClusters {
-		log.Printf("No garden cluster found with artifacts version '%s'. Found idle cluster '%s'...", gardenerArtifactsVersion, unannotatedClusterName)
-
-		virtualGardenConfig, err := config.GetGardenClient(ctx, unannotatedClusterClient)
-		if err != nil {
-			return nil, nil, "", nil, false, fmt.Errorf("failed to get garden client from idle cluster %s: %w", unannotatedClusterName, err)
-		}
-		return virtualGardenConfig, unannotatedClusterClient, unannotatedClusterName, unannotatedGarden, true, nil
-	}
-
-	if opts.AllowMissingGarden {
-		log.Printf("Warning: no idle or matching Garden cluster found for artifacts version '%s'. Proceeding with nil VirtualGardenConfig as AllowMissingGarden is enabled.", gardenerArtifactsVersion)
-		return nil, unannotatedClusterClient, unannotatedClusterName, nil, false, nil
-	}
-
-	// No runtime cluster with the matching artifacts version was found.
-	return nil, nil, "", nil, false, fmt.Errorf("no idle or matching Garden cluster found for artifacts version '%s'", gardenerArtifactsVersion)
 }
 
 // annotateResource annotates the given object with the artifacts version.
@@ -319,53 +211,6 @@ var gdcloudInit = func(ctx context.Context, pipelineCfg *pipelineConfig) (*gdclo
 		return config.GetGDCClientWithLocalFallback(ctx, pipelineCfg.GDC.CAData, pipelineCfg.GDC.ConsoleURL)
 	}
 	return config.GetGDCClient(ctx, pipelineCfg.GDC.CAData, pipelineCfg.GDC.ConsoleURL)
-}
-
-// getGKEClusterClients creates and returns clients for the specified GKE user clusters.
-// This function is a variable to allow for mocking in unit tests.
-var getGKEClusterClients = func(userClusters []config.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-	userClusterSchema := runtime.NewScheme()
-	if err := operatorv1alpha1.AddToScheme(userClusterSchema); err != nil {
-		return nil, fmt.Errorf("failed to register operatorv1alpha1 scheme: %w", err)
-	}
-	if err := corev1.AddToScheme(userClusterSchema); err != nil {
-		return nil, fmt.Errorf("failed to register corev1 scheme: %w", err)
-	}
-	if err := config.RegisterGDCSchemes(userClusterSchema); err != nil {
-		return nil, fmt.Errorf("failed to register GDC schemes: %w", err)
-	}
-	userClusterClients := make(map[string]client.WithWatch)
-	for _, userCluster := range userClusters {
-		userClusterClient, err := getGKEUserClusterClient(userCluster.Zone, userCluster.Project, userCluster.Name, userClusterSchema)
-		if err != nil {
-			return nil, fmt.Errorf("unable to get client for user cluster %s; %w\n", userCluster.Name, err)
-		}
-		userClusterClients[userCluster.Name] = userClusterClient
-	}
-	return userClusterClients, nil
-}
-
-// getGKEUserClusterClient fetches the credentials for a GKE cluster,
-// builds a Kubernetes client config, and creates a new client with that config.
-func getGKEUserClusterClient(zone, project, name string, schema *runtime.Scheme) (client.WithWatch, error) {
-	kubeconfigPath := fmt.Sprintf("/tmp/%s-kubeconfig", name)
-	cmd := exec.Command("gcloud", "container", "clusters", "get-credentials", name, "--region", zone, "--project", project)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", kubeconfigPath))
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get gke cluster credentials for %s: %s, %w", name, string(output), err)
-	}
-
-	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build config from kubeconfig %s: %w", kubeconfigPath, err)
-	}
-
-	c, err := client.NewWithWatch(cfg, client.Options{Scheme: schema})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create client from config: %w", err)
-	}
-	return c, nil
 }
 
 // GetCommitHashOrSanitize returns the hash from the version string or the sanitized version string if no hash is present.

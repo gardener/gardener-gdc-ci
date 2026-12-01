@@ -21,7 +21,6 @@ import (
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	gardenv1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
-	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"gopkg.in/yaml.v2"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,19 +29,9 @@ import (
 	"github.com/gardener/gardener-gdc-ci/integration/pkg/gdcloud"
 )
 
-const (
-	// VirtualGardenProviderGDC hosts the Virtual Garden on a GDC user cluster from gdc.virtualGardenUserClusters.
-	VirtualGardenProviderGDC = "gdc"
-	// VirtualGardenProviderGKE hosts the Virtual Garden on a GKE cluster from gcp.gkeClusters.
-	VirtualGardenProviderGKE = "gke"
-	// DefaultVirtualGardenProvider is used when no Virtual Garden provider is configured.
-	DefaultVirtualGardenProvider = VirtualGardenProviderGDC
-)
-
 // LoadOptions contains configuration options for loading the release test config.
 type LoadOptions struct {
 	AllocateNewClusters         bool
-	VirtualGardenProvider       string
 	OnlyGarden                  bool
 	AllowMissingGarden          bool
 	LocalGDCloudSessionFallback bool
@@ -56,14 +45,6 @@ type Option func(*LoadOptions)
 func WithClusterAllocation() Option {
 	return func(o *LoadOptions) {
 		o.AllocateNewClusters = true
-	}
-}
-
-// WithVirtualGardenProvider returns an Option that configures the Virtual Garden provider
-// (VirtualGardenProviderGDC or VirtualGardenProviderGKE). An empty value selects DefaultVirtualGardenProvider.
-func WithVirtualGardenProvider(provider string) Option {
-	return func(o *LoadOptions) {
-		o.VirtualGardenProvider = provider
 	}
 }
 
@@ -115,11 +96,6 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		o(options)
 	}
 
-	provider, err := resolveVirtualGardenProvider(options.VirtualGardenProvider)
-	if err != nil {
-		return nil, err
-	}
-
 	ctx := context.WithValue(context.Background(), optionsKey{}, options)
 
 	pipelineCfg, err := loadPipelineConfig(releaseConfigurationFilePath)
@@ -127,8 +103,8 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		return nil, err
 	}
 
-	if provider == VirtualGardenProviderGDC && len(pipelineCfg.GDC.VirtualGardenUserClusters) == 0 {
-		return nil, fmt.Errorf("gdc.virtualGardenUserClusters must be configured when the Virtual Garden is hosted on GDC")
+	if len(pipelineCfg.GDC.VirtualGardenUserClusters) == 0 {
+		return nil, fmt.Errorf("gdc.virtualGardenUserClusters must be configured")
 	}
 	if !options.OnlyGarden && len(pipelineCfg.GDC.SoilPoolUserClusters) == 0 {
 		return nil, fmt.Errorf("gdc.soilPoolUserClusters must be configured")
@@ -139,18 +115,7 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		return nil, err
 	}
 
-	var (
-		virtualGardenConfig   *config.VirtualGardenConfig
-		runtimeClient         client.WithWatch
-		runtimeClusterName    string
-		gardenCandidate       *operatorv1alpha1.Garden
-		gardenNeedsAnnotation bool
-	)
-	if provider == VirtualGardenProviderGDC {
-		virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err = findGardenClusterFromGDCUserClustersPool(ctx, pipelineCfg.GDC.VirtualGardenUserClusters, gardenerArtifactsVersion, gdcClient)
-	} else {
-		virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err = findGardenClusterFromGKEClustersPool(ctx, pipelineCfg.GCP.GKEClusters, gardenerArtifactsVersion)
-	}
+	virtualGardenConfig, runtimeClient, runtimeClusterName, gardenCandidate, gardenNeedsAnnotation, err := findGardenClusterFromGDCUserClustersPool(ctx, pipelineCfg.GDC.VirtualGardenUserClusters, gardenerArtifactsVersion, gdcClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get matching garden cluster: %w", err)
 	}
@@ -212,25 +177,11 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 		ImagePullCredentials: pullCredentials,
 		GlobalAPIClient:      globalClient,
 		ManagementClients:    managementClients,
-		GCP:                  &pipelineCfg.GCP,
 		GDC:                  &pipelineCfg.GDC,
 		Gardener:             &pipelineCfg.Gardener,
 	}
 
 	return releaseTestConfig, nil
-}
-
-// resolveVirtualGardenProvider validates the requested Virtual Garden provider and applies the default.
-// Unknown values are rejected instead of silently selecting a provider.
-func resolveVirtualGardenProvider(provider string) (string, error) {
-	switch provider {
-	case "":
-		return DefaultVirtualGardenProvider, nil
-	case VirtualGardenProviderGDC, VirtualGardenProviderGKE:
-		return provider, nil
-	default:
-		return "", fmt.Errorf("unsupported virtual garden provider %q (supported: %q, %q)", provider, VirtualGardenProviderGDC, VirtualGardenProviderGKE)
-	}
 }
 
 // loadPipelineConfig reads a YAML file from the given path and unmarshals it

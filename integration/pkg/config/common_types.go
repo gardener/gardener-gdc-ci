@@ -20,12 +20,6 @@ import (
 	"github.com/gardener/gardener-gdc-ci/integration/pkg/gdcloud"
 )
 
-// GCPConfig holds the configurations for GCP resources
-type GCPConfig struct {
-	// GKEClusters is a list of GKE clusters available for the pipeline.
-	GKEClusters []RuntimeClusterConfig `yaml:"gkeClusters"`
-}
-
 // GDCConfig holds the configurations for GDC air-gapped resources
 type GDCConfig struct {
 	// Project is the primary GDC project where the Gardener deployment
@@ -103,18 +97,15 @@ type GDCConfig struct {
 	SecondaryProject string `yaml:"secondaryProject"`
 }
 
-// RuntimeClusterConfig holds the configuration of a single GKE cluster
+// RuntimeClusterConfig holds the configuration of a single GDC user cluster.
 type RuntimeClusterConfig struct {
-	// Name is the name of the cluster.
-	// This can be GKE cluster name or GDC user cluster name.
+	// Name is the name of the GDC user cluster.
 	Name string `yaml:"name"`
 
-	// Zone is the zone where the cluster is located.
-	// This can be GKE zone or GDC zone.
+	// Zone is the GDC zone where the cluster is located.
 	Zone string `yaml:"zone"`
 
-	// Project is the project where the cluster is located.
-	// This can be GKE project or GDC project.
+	// Project is the GDC project where the cluster is located.
 	Project string `yaml:"project"`
 }
 
@@ -170,7 +161,6 @@ type ReleaseTestConfig struct {
 	ImagePullCredentials []byte
 
 	// Infrastructure Configuration
-	GCP *GCPConfig
 	GDC *GDCConfig
 
 	// Remote Seed Configuration

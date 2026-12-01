@@ -41,7 +41,7 @@ trap cleanup_cli_tmp EXIT
 usage() {
   cat << 'EOF'
 Usage:
-  ./release-pipeline/cli.sh [--action=<status|fetch-kubeconfigs|teardown>] [--config=<path>] [--virtual-garden-provider=<gdc|gke>] [extra_args...]
+  ./release-pipeline/cli.sh [--action=<status|fetch-kubeconfigs|teardown>] [--config=<path>] [extra_args...]
 
 Usage examples:
 
@@ -62,18 +62,6 @@ Usage examples:
 
 Note: Any additional action-specific arguments are passed directly to the underlying scripts.
 EOF
-}
-
-validate_virtual_garden_provider() {
-  local provider="$1"
-  case "$provider" in
-    gdc|gke)
-      ;;
-    *)
-      echo "Error: unsupported --virtual-garden-provider '${provider}' (supported: 'gdc', 'gke')" >&2
-      exit 1
-      ;;
-  esac
 }
 
 # sanitize_hash extracts the short commit hash suffix from a version string
@@ -180,14 +168,12 @@ resolve_gdc_user_cluster_kubeconfig() {
   return 1
 }
 
-# run_status inspects the configured GDC Virtual Garden runtime clusters (or GKE
-# runtime clusters when --virtual-garden-provider=gke) and GDC Soil user clusters
-# defined in the pipeline configuration YAML ($1), correlates active test runs by
-# their commit-hash annotation, and prints the Active Release Jobs and Available
-# Clusters tables.
+# run_status inspects the configured GDC Virtual Garden runtime clusters and GDC
+# Soil user clusters defined in the pipeline configuration YAML ($1), correlates
+# active test runs by their commit-hash annotation, and prints the Active
+# Release Jobs and Available Clusters tables.
 run_status() {
   local config_file="$1"
-  local vg_provider="$2"
 
   if [[ ! -f "$config_file" ]]; then
     echo "Error: configuration file not found: $config_file" >&2
@@ -305,50 +291,27 @@ run_status() {
   }
 
   # ---------------------------------------------------------------------------
-  # 1. Inspect Virtual Garden Runtime Clusters
+  # 1. Inspect GDC Virtual Garden Runtime Clusters
   # ---------------------------------------------------------------------------
-  if [[ "$vg_provider" == "gdc" ]]; then
-    local gdc_vg_count
-    gdc_vg_count=$(yq eval '(.gdc.virtualGardenUserClusters // []) | length' "$config_file")
+  local gdc_vg_count
+  gdc_vg_count=$(yq eval '(.gdc.virtualGardenUserClusters // []) | length' "$config_file")
 
-    if [[ "$gdc_vg_count" -gt 0 && "$gdc_vg_count" != "null" ]]; then
-      for (( i=0; i<gdc_vg_count; i++ )); do
-        local vg_uc_name vg_uc_zone vg_uc_project vg_uc_kubeconfig
-        vg_uc_name=$(yq eval ".gdc.virtualGardenUserClusters[$i].name" "$config_file")
-        vg_uc_zone=$(yq eval ".gdc.virtualGardenUserClusters[$i].zone" "$config_file")
-        vg_uc_project=$(yq eval ".gdc.virtualGardenUserClusters[$i].project" "$config_file")
+  if [[ "$gdc_vg_count" -gt 0 && "$gdc_vg_count" != "null" ]]; then
+    for (( i=0; i<gdc_vg_count; i++ )); do
+      local vg_uc_name vg_uc_zone vg_uc_project vg_uc_kubeconfig
+      vg_uc_name=$(yq eval ".gdc.virtualGardenUserClusters[$i].name" "$config_file")
+      vg_uc_zone=$(yq eval ".gdc.virtualGardenUserClusters[$i].zone" "$config_file")
+      vg_uc_project=$(yq eval ".gdc.virtualGardenUserClusters[$i].project" "$config_file")
 
-        if ! vg_uc_kubeconfig=$(resolve_gdc_user_cluster_kubeconfig "$vg_uc_name" "$vg_uc_project" "$vg_uc_zone"); then
-          echo "Warning: could not get credentials for GDC Virtual Garden host cluster '$vg_uc_name'; skipping it (is the local gdcloud session still valid?)." >&2
-          continue
-        fi
+      if ! vg_uc_kubeconfig=$(resolve_gdc_user_cluster_kubeconfig "$vg_uc_name" "$vg_uc_project" "$vg_uc_zone"); then
+        echo "Warning: could not get credentials for GDC Virtual Garden host cluster '$vg_uc_name'; skipping it (is the local gdcloud session still valid?)." >&2
+        continue
+      fi
 
-        local gdc_vg_hosted_by
-        gdc_vg_hosted_by=$(printf "GDC: %s\n%s\n%s" "$vg_uc_name" "$vg_uc_project" "$vg_uc_zone")
-        inspect_vg_host_cluster "$vg_uc_name" "$vg_uc_kubeconfig" "GDC (Virtual Garden Host)" "$gdc_vg_hosted_by"
-      done
-    fi
-  else
-    local gke_count
-    gke_count=$(yq eval '(.gcp.gkeClusters // []) | length' "$config_file")
-    if [[ "$gke_count" -gt 0 && "$gke_count" != "null" ]]; then
-      for (( i=0; i<gke_count; i++ )); do
-        local cluster_name zone project kubeconfig
-        cluster_name=$(yq eval ".gcp.gkeClusters[$i].name" "$config_file")
-        zone=$(yq eval ".gcp.gkeClusters[$i].zone" "$config_file")
-        project=$(yq eval ".gcp.gkeClusters[$i].project" "$config_file")
-
-        kubeconfig="/tmp/kubeconfigs/${cluster_name}-kubeconfig"
-        if [[ ! -s "$kubeconfig" ]] || ! kubectl --kubeconfig "$kubeconfig" --request-timeout=10s get ns default >/dev/null 2>&1; then
-          kubeconfig="${CLI_TMP_DIR}/${cluster_name}-kubeconfig"
-          (umask 077 && KUBECONFIG="$kubeconfig" gcloud container clusters get-credentials "$cluster_name" --region "$zone" --project "$project" >/dev/null 2>&1)
-        fi
-
-        local hosted_by
-        hosted_by=$(printf "GKE: %s\n%s\n%s" "$cluster_name" "$project" "$zone")
-        inspect_vg_host_cluster "$cluster_name" "$kubeconfig" "GKE (Virtual Garden Host)" "$hosted_by"
-      done
-    fi
+      local gdc_vg_hosted_by
+      gdc_vg_hosted_by=$(printf "GDC: %s\n%s\n%s" "$vg_uc_name" "$vg_uc_project" "$vg_uc_zone")
+      inspect_vg_host_cluster "$vg_uc_name" "$vg_uc_kubeconfig" "GDC (Virtual Garden Host)" "$gdc_vg_hosted_by"
+    done
   fi
 
   # ---------------------------------------------------------------------------
@@ -472,7 +435,6 @@ DEFAULT_CONFIG="${REPO_ROOT}/pipeline-configurations/staging-release-pipeline-co
 
 ACTION="status"
 CONFIG="$DEFAULT_CONFIG"
-VIRTUAL_GARDEN_PROVIDER="${VIRTUAL_GARDEN_PROVIDER:-gdc}"
 SHOW_HELP="false"
 EXTRA_ARGS=()
 
@@ -508,27 +470,12 @@ while [[ $# -gt 0 ]]; do
       CONFIG="${1#*=}"
       shift
       ;;
-    --virtual-garden-provider)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --virtual-garden-provider requires a value" >&2
-        usage
-        exit 1
-      fi
-      VIRTUAL_GARDEN_PROVIDER="$2"
-      shift 2
-      ;;
-    --virtual-garden-provider=*)
-      VIRTUAL_GARDEN_PROVIDER="${1#*=}"
-      shift
-      ;;
     *)
       EXTRA_ARGS+=("$1")
       shift
       ;;
   esac
 done
-
-validate_virtual_garden_provider "$VIRTUAL_GARDEN_PROVIDER"
 
 if [[ "$SHOW_HELP" == "true" ]]; then
   usage
@@ -542,18 +489,16 @@ case "$ACTION" in
       usage
       exit 1
     fi
-    run_status "$CONFIG" "$VIRTUAL_GARDEN_PROVIDER"
+    run_status "$CONFIG"
     ;;
   fetch-kubeconfigs)
     "${REPO_ROOT}/release-pipeline/refresh-kubeconfigs.sh" \
       --config="$CONFIG" \
-      --virtual-garden-provider="$VIRTUAL_GARDEN_PROVIDER" \
       "${EXTRA_ARGS[@]}"
     ;;
   teardown)
     "${REPO_ROOT}/release-pipeline/teardown.sh" \
       --config="$CONFIG" \
-      --virtual-garden-provider="$VIRTUAL_GARDEN_PROVIDER" \
       "${EXTRA_ARGS[@]}"
     ;;
   *)

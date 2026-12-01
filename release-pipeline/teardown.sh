@@ -9,12 +9,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_CONFIG="${REPO_ROOT}/pipeline-configurations/staging-release-pipeline-configuration.yaml"
 
 usage() {
-  echo "Usage: $0 --gardener-artifacts-version=<version> [--config=<path>] [--virtual-garden-provider=<gdc|gke>] [--num-shoots=<n>]"
+  echo "Usage: $0 --gardener-artifacts-version=<version> [--config=<path>] [--num-shoots=<n>]"
 }
 
 GARDENER_ARTIFACTS_VERSION=""
 CONFIG="$DEFAULT_CONFIG"
-VIRTUAL_GARDEN_PROVIDER="${VIRTUAL_GARDEN_PROVIDER:-gdc}"
 NUM_SHOOTS=""
 
 while [[ $# -gt 0 ]]; do
@@ -47,19 +46,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --config=*)
       CONFIG="${1#*=}"
-      shift
-      ;;
-    --virtual-garden-provider)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --virtual-garden-provider requires a value" >&2
-        usage >&2
-        exit 1
-      fi
-      VIRTUAL_GARDEN_PROVIDER="$2"
-      shift 2
-      ;;
-    --virtual-garden-provider=*)
-      VIRTUAL_GARDEN_PROVIDER="${1#*=}"
       shift
       ;;
     --num-shoots)
@@ -95,15 +81,6 @@ if [[ -z "$CONFIG" || ! -f "$CONFIG" ]]; then
   exit 1
 fi
 
-case "$VIRTUAL_GARDEN_PROVIDER" in
-  gdc|gke)
-    ;;
-  *)
-    echo "Error: unsupported --virtual-garden-provider '${VIRTUAL_GARDEN_PROVIDER}' (supported: 'gdc', 'gke')" >&2
-    exit 1
-    ;;
-esac
-
 if [[ -z "${HOME:-}" ]]; then
   HOME=$(pwd)
   export HOME
@@ -121,12 +98,10 @@ fi
 echo "Triggering teardown test..."
 echo "Version: $GARDENER_ARTIFACTS_VERSION"
 echo "Config: $CONFIG"
-echo "Virtual Garden Provider: $VIRTUAL_GARDEN_PROVIDER"
 
 TEST_ARGS=(
   --gardener-artifacts-version="$GARDENER_ARTIFACTS_VERSION"
   --release-configuration-file-path="$CONFIG"
-  --virtual-garden-provider="$VIRTUAL_GARDEN_PROVIDER"
 )
 if [[ -n "$NUM_SHOOTS" ]]; then
   TEST_ARGS+=(--num-shoots="$NUM_SHOOTS")

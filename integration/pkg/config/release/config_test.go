@@ -61,7 +61,6 @@ func restoreLoaderDependencies(t *testing.T) {
 	t.Helper()
 
 	origGetShootKubeconfig := gardenerinternal.GetShootKubeconfig
-	origGetGKEClusterClients := getGKEClusterClients
 	origGdcloudInit := gdcloudInit
 	origGetGDCUserClusterClients := commonConfig.GetGDCUserClusterClients
 	origGetGardenClient := commonConfig.GetGardenClient
@@ -73,7 +72,6 @@ func restoreLoaderDependencies(t *testing.T) {
 
 	t.Cleanup(func() {
 		gardenerinternal.GetShootKubeconfig = origGetShootKubeconfig
-		getGKEClusterClients = origGetGKEClusterClients
 		gdcloudInit = origGdcloudInit
 		commonConfig.GetGDCUserClusterClients = origGetGDCUserClusterClients
 		commonConfig.GetGardenClient = origGetGardenClient
@@ -171,12 +169,6 @@ users:
 
 	// Mock the function that creates clients for user clusters.
 	// Return two clients: one with an annotated garden and one with an unannotated one.
-	getGKEClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		return map[string]client.WithWatch{
-			"cluster-1": userClusterClient1,
-			"cluster-2": userClusterClient2,
-		}, nil
-	}
 	commonConfig.GetGDCUserClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig, _ *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		return map[string]client.WithWatch{
 			"cluster-1": userClusterClient1,
@@ -250,14 +242,6 @@ users:
 
 	// Setup: Create a temporary YAML file for the test
 	yamlContent := `
-gcp:
-  gkeClusters:
-    - name: "cluster-1"
-      zone: "zone-a"
-      project: "project-1"
-    - name: "cluster-2"
-      zone: "zone-b"
-      project: "project-2"
 gdc:
   project: "test-gdc-project"
   org: "test-org"
@@ -267,6 +251,13 @@ gdc:
   globalAPIURL: "https://api.test.com"
   consoleURL: "https://console.test.com"
   harborRegistryURL: "https://harbor.test.com"
+  virtualGardenUserClusters:
+    - name: "cluster-1"
+      zone: "zone-a"
+      project: "project-1"
+    - name: "cluster-2"
+      zone: "zone-b"
+      project: "project-2"
   soilPoolUserClusters:
     - name: "cluster-1"
       zone: "zone-a"
@@ -293,7 +284,7 @@ gdc:
 	// Execute the function under test
 	// Override the package-level function variables with mock implementations.
 	gardenerArtifactsVersion := "abcdefg"
-	config, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation(), WithVirtualGardenProvider(VirtualGardenProviderGKE))
+	config, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation())
 
 	// Assertions
 	if err != nil {
@@ -404,9 +395,6 @@ func TestLoadReleaseTestConfig_NoAllocation(t *testing.T) {
 	client1 := fake.NewClientBuilder().WithScheme(s).WithObjects(unannotatedGarden).Build()
 	gardenClient1 := fake.NewClientBuilder().WithScheme(s).WithObjects(unannotatedShoot, fakeKubeconfigSecret).Build()
 
-	getGKEClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		return map[string]client.WithWatch{"cluster-1": client1}, nil
-	}
 	commonConfig.GetGDCUserClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig, _ *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		return map[string]client.WithWatch{"cluster-1": client1}, nil
 	}
@@ -422,8 +410,6 @@ func TestLoadReleaseTestConfig_NoAllocation(t *testing.T) {
 	commonConfig.FetchGDCCAData = func(consoleURL string) (string, error) { return "mock", nil }
 
 	yamlContent := `
-gcp:
-  gkeClusters: [{name: "cluster-1", zone: "z", project: "p"}]
 gdc:
   project: "p"
   org: "o"
@@ -432,6 +418,7 @@ gdc:
   globalAPIURL: "u"
   consoleURL: "c"
   harborRegistryURL: "h"
+  virtualGardenUserClusters: [{name: "cluster-1", zone: "z", project: "p"}]
   soilPoolUserClusters: [{name: "cluster-1", zone: "z", project: "p"}]
 `
 	tmpFile, _ := os.CreateTemp("", "config-*.yaml")
@@ -440,7 +427,7 @@ gdc:
 	tmpFile.Close()
 
 	// Test with allocateNewClusters = false (default)
-	_, err := LoadReleaseTestConfig(tmpFile.Name(), "new-hash", WithVirtualGardenProvider(VirtualGardenProviderGKE))
+	_, err := LoadReleaseTestConfig(tmpFile.Name(), "new-hash")
 	if err == nil {
 		t.Error("Expected error when no matching cluster found and allocation disabled, got nil")
 	}
@@ -471,9 +458,6 @@ func TestLoadReleaseTestConfig_MissingSeed(t *testing.T) {
 	// Garden client with NO shoots
 	gardenClient1 := fake.NewClientBuilder().WithScheme(s).Build()
 
-	getGKEClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		return map[string]client.WithWatch{"cluster-1": client1}, nil
-	}
 	commonConfig.GetGDCUserClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig, _ *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		return map[string]client.WithWatch{"cluster-1": client1}, nil
 	}
@@ -489,8 +473,6 @@ func TestLoadReleaseTestConfig_MissingSeed(t *testing.T) {
 	commonConfig.FetchGDCCAData = func(consoleURL string) (string, error) { return "mock", nil }
 
 	yamlContent := `
-gcp:
-  gkeClusters: [{name: "cluster-1", zone: "z", project: "p"}]
 gdc:
   project: "p"
   org: "o"
@@ -499,6 +481,7 @@ gdc:
   globalAPIURL: "u"
   consoleURL: "c"
   harborRegistryURL: "h"
+  virtualGardenUserClusters: [{name: "cluster-1", zone: "z", project: "p"}]
   soilPoolUserClusters: [{name: "cluster-1", zone: "z", project: "p"}]
 `
 	tmpFile, _ := os.CreateTemp("", "config-*.yaml")
@@ -508,7 +491,7 @@ gdc:
 
 	// Run with allocation enabled
 	gardenerArtifactsVersion := "missing-seed-test-hash"
-	_, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation(), WithVirtualGardenProvider(VirtualGardenProviderGKE))
+	_, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation())
 
 	// Expect error because seed selection failure should fail configuration loading unless WithOnlyGarden is set
 	if err == nil {
@@ -527,7 +510,7 @@ gdc:
 	}
 
 	// Run with WithOnlyGarden enabled -> should succeed and annotate garden
-	config, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation(), WithOnlyGarden(), WithVirtualGardenProvider(VirtualGardenProviderGKE))
+	config, err := LoadReleaseTestConfig(tmpFile.Name(), gardenerArtifactsVersion, WithClusterAllocation(), WithOnlyGarden())
 	if err != nil {
 		t.Fatalf("Expected no error when WithOnlyGarden is enabled, got %v", err)
 	}
@@ -597,10 +580,6 @@ func TestLoadReleaseTestConfig_GDCVirtualGardenClusters(t *testing.T) {
 	vgGardenClient2 := fake.NewClientBuilder().WithScheme(s).Build()
 	soilGardenClient := fake.NewClientBuilder().WithScheme(s).WithObjects(soilShoot).Build()
 
-	getGKEClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		t.Fatalf("getGKEClusterClients should not be called when GDC virtualGardenUserClusters are configured")
-		return nil, nil
-	}
 	commonConfig.GetGDCUserClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig, _ *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		res := make(map[string]client.WithWatch, len(userClusters))
 		for _, uc := range userClusters {
@@ -724,10 +703,6 @@ func TestLoadReleaseTestConfig_RejectsInvalidVirtualGardenSelection(t *testing.T
 		t.Error("gdcloudInit must not be called for an invalid Virtual Garden selection")
 		return nil, fmt.Errorf("unexpected call")
 	}
-	getGKEClusterClients = func([]commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		t.Error("getGKEClusterClients must not be called for an invalid Virtual Garden selection")
-		return nil, fmt.Errorf("unexpected call")
-	}
 	commonConfig.GetGDCUserClusterClients = func([]commonConfig.RuntimeClusterConfig, *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		t.Error("GetGDCUserClusterClients must not be called for an invalid Virtual Garden selection")
 		return nil, fmt.Errorf("unexpected call")
@@ -744,7 +719,7 @@ gdc:
   harborRegistryURL: "h"
   soilPoolUserClusters: [{name: "soil-cluster", zone: "z", project: "p"}]
 `
-	const gkePool = `
+	const legacyGKEPool = `
 gcp:
   gkeClusters: [{name: "gke-cluster", zone: "z", project: "p"}]
 `
@@ -756,38 +731,26 @@ gcp:
 		wantErr string
 	}{
 		{
-			name:    "unknown provider",
-			config:  gkePool + gdcBase,
-			opts:    []Option{WithVirtualGardenProvider("gcp")},
-			wantErr: `unsupported virtual garden provider "gcp"`,
-		},
-		{
-			name:    "provider is case-sensitive",
-			config:  gkePool + gdcBase,
-			opts:    []Option{WithVirtualGardenProvider("GDC")},
-			wantErr: `unsupported virtual garden provider "GDC"`,
-		},
-		{
-			name:    "gdc provider without virtualGardenUserClusters does not fall back to the Soil pool",
+			name:    "missing virtualGardenUserClusters does not fall back to the Soil pool",
 			config:  gdcBase,
-			opts:    []Option{WithVirtualGardenProvider(VirtualGardenProviderGDC), WithClusterAllocation()},
+			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.virtualGardenUserClusters must be configured",
 		},
 		{
 			name:    "legacy virtualGardenClusters key is rejected",
 			config:  gdcBase + `  virtualGardenClusters: [{name: "vg-cluster", zone: "z", project: "p"}]` + "\n",
-			opts:    []Option{WithVirtualGardenProvider(VirtualGardenProviderGDC), WithClusterAllocation()},
+			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.virtualGardenUserClusters must be configured",
 		},
 		{
 			name:    "removed useUserClusterAsSeed flag does not share the Soil pool",
 			config:  gdcBase + "  useUserClusterAsSeed: true\n",
-			opts:    []Option{WithVirtualGardenProvider(VirtualGardenProviderGDC), WithClusterAllocation()},
+			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.virtualGardenUserClusters must be configured",
 		},
 		{
-			name:    "provider defaults to gdc even when only gkeClusters are configured",
-			config:  gkePool + gdcBase,
+			name:    "legacy gcp.gkeClusters key is rejected when virtualGardenUserClusters is missing",
+			config:  legacyGKEPool + gdcBase,
 			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.virtualGardenUserClusters must be configured",
 		},
@@ -804,7 +767,7 @@ gdc:
   harborRegistryURL: "h"
   virtualGardenUserClusters: [{name: "vg-cluster", zone: "z", project: "p"}]
 `,
-			opts:    []Option{WithVirtualGardenProvider(VirtualGardenProviderGDC), WithClusterAllocation()},
+			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.soilPoolUserClusters must be configured",
 		},
 		{
@@ -821,7 +784,7 @@ gdc:
   virtualGardenUserClusters: [{name: "vg-cluster", zone: "z", project: "p"}]
   userClusters: [{name: "soil-cluster", zone: "z", project: "p"}]
 `,
-			opts:    []Option{WithVirtualGardenProvider(VirtualGardenProviderGDC), WithClusterAllocation()},
+			opts:    []Option{WithClusterAllocation()},
 			wantErr: "gdc.soilPoolUserClusters must be configured",
 		},
 	}
@@ -886,10 +849,6 @@ func TestCLIConfig_GetStatus_GDCVirtualGardenClusters(t *testing.T) {
 	vgActiveGardenClient := fake.NewClientBuilder().WithScheme(s).WithObjects(createdSeed, createdShoot).Build()
 	soilGardenClient := fake.NewClientBuilder().WithScheme(s).WithObjects(claimedSoilShoot, idleSoilShoot).Build()
 
-	getGKEClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig) (map[string]client.WithWatch, error) {
-		t.Fatalf("getGKEClusterClients must not be called when GCP.GKEClusters is empty")
-		return nil, nil
-	}
 	commonConfig.GetGDCUserClusterClients = func(userClusters []commonConfig.RuntimeClusterConfig, _ *gdcloud.TestingClient) (map[string]client.WithWatch, error) {
 		res := make(map[string]client.WithWatch, len(userClusters))
 		for _, uc := range userClusters {
@@ -1047,7 +1006,6 @@ gdc:
 	cfg, err := LoadReleaseTestConfig(
 		cfgPath,
 		ver,
-		WithVirtualGardenProvider(VirtualGardenProviderGDC),
 		WithLocalGDCloudSessionFallback(),
 		WithSkipImagePullCredentials(),
 	)

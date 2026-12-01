@@ -20,9 +20,6 @@ import (
 
 // pipelineConfig holds the configurations for the continuous testing pipeline
 type pipelineConfig struct {
-	// GCP holds the configurations for GCP resources.
-	GCP config.GCPConfig `yaml:"gcp"`
-
 	// GDC holds the configurations for GDC air-gapped resources.
 	GDC config.GDCConfig `yaml:"gdc"`
 

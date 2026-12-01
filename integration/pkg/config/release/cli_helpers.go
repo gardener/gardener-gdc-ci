@@ -33,7 +33,7 @@ import (
 type ActiveJobStatus struct {
 	GardenerArtifactsVersion string // The artifacts version associated with the release job.
 	VirtualGarden            string // The name of the Virtual Garden cluster.
-	RuntimeCluster           string // The runtime cluster (GDC user cluster or GKE cluster) hosting the Virtual Garden.
+	RuntimeCluster           string // The GDC user cluster hosting the Virtual Garden.
 	CreatedSeed              string // The Seed cluster(s) created for this job.
 	SoilCluster              string // The Shoot cluster(s) in GDC acting as seed hosts (Soil).
 	CreatedShoot             string // All Shoot clusters deployed on the Virtual Garden.
@@ -42,7 +42,7 @@ type ActiveJobStatus struct {
 // AvailableClusterStatus represents a cluster that is idle and available for use.
 type AvailableClusterStatus struct {
 	Name     string // The name of the cluster.
-	Type     string // The type of the cluster (e.g., GDC Virtual Garden Host, GKE Virtual Garden Host, Shoot Seed Host).
+	Type     string // The type of the cluster (e.g., GDC Virtual Garden Host, Shoot Seed Host).
 	HostedBy string // Information about where the cluster is hosted.
 }
 
@@ -82,7 +82,7 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 	var availableClusters []AvailableClusterStatus
 	jobsMap := make(map[string]*ActiveJobStatus)
 
-	inspectVirtualGardenHosts := func(clusters []config.RuntimeClusterConfig, clients map[string]client.WithWatch, hostType string, isGKE bool) error {
+	inspectVirtualGardenHosts := func(clusters []config.RuntimeClusterConfig, clients map[string]client.WithWatch) error {
 		for _, rc := range clusters {
 			clusterName := rc.Name
 			clusterClient, ok := clients[clusterName]
@@ -100,8 +100,8 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 				if gardenerArtifactsVersion == "" {
 					availableClusters = append(availableClusters, AvailableClusterStatus{
 						Name:     clusterName,
-						Type:     hostType,
-						HostedBy: c.getHostedBy(clusterName, isGKE),
+						Type:     "GDC (Virtual Garden Host)",
+						HostedBy: c.getHostedBy(clusterName),
 					})
 					continue
 				}
@@ -112,7 +112,7 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 					jobsMap[gardenerArtifactsVersion] = job
 				}
 				job.VirtualGarden = garden.Name
-				job.RuntimeCluster = c.getHostedBy(clusterName, isGKE)
+				job.RuntimeCluster = c.getHostedBy(clusterName)
 
 				if virtualGardenConfig, err := config.GetGardenClient(ctx, clusterClient); err == nil {
 					populateCreatedSeedAndShootResources(ctx, virtualGardenConfig.Client, gardenerArtifactsVersion, job)
@@ -122,24 +122,13 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 		return nil
 	}
 
-	// Check GKE Virtual Garden host clusters when configured
-	if len(c.pipelineConfig.GCP.GKEClusters) > 0 {
-		gkeClients, err := getGKEClusterClients(c.pipelineConfig.GCP.GKEClusters)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to get gke cluster clients: %w", err)
-		}
-		if err := inspectVirtualGardenHosts(c.pipelineConfig.GCP.GKEClusters, gkeClients, "GKE (Virtual Garden Host)", true); err != nil {
-			return nil, nil, err
-		}
-	}
-
 	// Check GDC Virtual Garden host clusters when configured
 	if len(c.pipelineConfig.GDC.VirtualGardenUserClusters) > 0 {
 		gdcVGClients, err := config.GetGDCUserClusterClients(c.pipelineConfig.GDC.VirtualGardenUserClusters, c.gdcClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get gdc virtual garden cluster clients: %w", err)
 		}
-		if err := inspectVirtualGardenHosts(c.pipelineConfig.GDC.VirtualGardenUserClusters, gdcVGClients, "GDC (Virtual Garden Host)", false); err != nil {
+		if err := inspectVirtualGardenHosts(c.pipelineConfig.GDC.VirtualGardenUserClusters, gdcVGClients); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -168,7 +157,7 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 				continue
 			}
 
-			hostedBy := c.getHostedBy(userClusterName, false)
+			hostedBy := c.getHostedBy(userClusterName)
 			for _, shoot := range shootList.Items {
 				gardenerArtifactsVersion := shoot.GetAnnotations()[CommitHashAnnotation]
 				if gardenerArtifactsVersion == "" {
@@ -199,23 +188,15 @@ func (c *CLIConfig) GetStatus(ctx context.Context) ([]ActiveJobStatus, []Availab
 	return activeJobs, availableClusters, nil
 }
 
-func (c *CLIConfig) getHostedBy(clusterName string, isGKE bool) string {
-	if isGKE {
-		for _, cfg := range c.pipelineConfig.GCP.GKEClusters {
-			if cfg.Name == clusterName {
-				return fmt.Sprintf("GKE: %s\n%s\n%s", cfg.Name, cfg.Project, cfg.Zone)
-			}
+func (c *CLIConfig) getHostedBy(clusterName string) string {
+	for _, cfg := range c.pipelineConfig.GDC.VirtualGardenUserClusters {
+		if cfg.Name == clusterName {
+			return fmt.Sprintf("GDC: %s\n%s\n%s", cfg.Name, cfg.Project, cfg.Zone)
 		}
-	} else { // GDC
-		for _, cfg := range c.pipelineConfig.GDC.VirtualGardenUserClusters {
-			if cfg.Name == clusterName {
-				return fmt.Sprintf("GDC: %s\n%s\n%s", cfg.Name, cfg.Project, cfg.Zone)
-			}
-		}
-		for _, cfg := range c.pipelineConfig.GDC.SoilPoolUserClusters {
-			if cfg.Name == clusterName {
-				return fmt.Sprintf("GDC: %s\n%s\n%s", cfg.Name, cfg.Project, cfg.Zone)
-			}
+	}
+	for _, cfg := range c.pipelineConfig.GDC.SoilPoolUserClusters {
+		if cfg.Name == clusterName {
+			return fmt.Sprintf("GDC: %s\n%s\n%s", cfg.Name, cfg.Project, cfg.Zone)
 		}
 	}
 	return clusterName // Fallback

@@ -16,7 +16,6 @@ source "${REPO_ROOT}/scripts/ci-common.sh"
 echo "=== Stage 6: Run Shoot Functional & CNCF Conformance Test Suites ==="
 
 GARDENER_ARTIFACTS_VERSION="$(yq -r '.gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
-VIRTUAL_GARDEN_PROVIDER="${VIRTUAL_GARDEN_PROVIDER:-gdc}"
 SKIP_CONFORMANCE="${SKIP_CONFORMANCE:-false}"
 
 # Ensure Sonobuoy CLI is installed for conformance testing
@@ -45,15 +44,13 @@ for entry in "${SUITES[@]}"; do
   if ! go test -v -timeout="${timeout}" "${REPO_ROOT}/integration/release/${suite}" \
     -args \
     --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
-    --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
-    --virtual-garden-provider="${VIRTUAL_GARDEN_PROVIDER}"; then
+    --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}"; then
     echo "Warning: Shoot test suite '${suite}' failed on first attempt. Retrying after 30s..."
     sleep 30
     if ! go test -v -timeout="${timeout}" "${REPO_ROOT}/integration/release/${suite}" \
       -args \
       --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
-      --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
-      --virtual-garden-provider="${VIRTUAL_GARDEN_PROVIDER}"; then
+      --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}"; then
       echo "::error::Shoot test suite '${suite}' failed."
       FAILED_SUITES+=("${suite}")
     fi
@@ -65,15 +62,13 @@ if [[ "${SKIP_CONFORMANCE}" != "true" ]]; then
   if ! go test -v -timeout=120m "${REPO_ROOT}/integration/release/conformance" \
     -args \
     --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
-    --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
-    --virtual-garden-provider="${VIRTUAL_GARDEN_PROVIDER}"; then
+    --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}"; then
     echo "Warning: Shoot test suite 'conformance' failed on first attempt. Retrying after 30s..."
     sleep 30
     if ! go test -v -timeout=120m "${REPO_ROOT}/integration/release/conformance" \
       -args \
       --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
-      --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
-      --virtual-garden-provider="${VIRTUAL_GARDEN_PROVIDER}"; then
+      --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}"; then
       echo "::error::Shoot test suite 'conformance' failed."
       FAILED_SUITES+=("conformance")
     fi

@@ -32,13 +32,10 @@ capture_snapshot() {
     artifacts_ver="$(yq -r '.gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
   fi
 
-  local vg_provider="${VIRTUAL_GARDEN_PROVIDER:-gdc}"
-
   "${snapshotter_cmd[@]}" \
     --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
     --snapshot-config-path="${BASE_SNAPSHOT_CONFIG_FILE}" \
     --gardener-artifacts-version="${artifacts_ver}" \
-    --virtual-garden-provider="${vg_provider}" \
     --dest-dir="${dest_dir}" || \
     echo "Warning: Failed to capture full diagnostic snapshot for stage '${stage_name}'."
 }

@@ -46,7 +46,6 @@ import (
 var (
 	gardenerArtifactsVersion     = flag.String("gardener-artifacts-version", "", "The version string for Gardener artifacts")
 	releaseConfigurationFilePath = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
-	virtualGardenProvider        = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 	numShoots                    = flag.Int("num-shoots", 1, "The number of Shoot clusters to delete")
 )
 
@@ -68,7 +67,6 @@ func TestCleanupResources(t *testing.T) {
 	releasePipelineCfg, err := releaseConfig.LoadReleaseTestConfig(
 		*releaseConfigurationFilePath,
 		*gardenerArtifactsVersion,
-		releaseConfig.WithVirtualGardenProvider(*virtualGardenProvider),
 		releaseConfig.WithLocalGDCloudSessionFallback(),
 		releaseConfig.WithSkipImagePullCredentials(),
 	)

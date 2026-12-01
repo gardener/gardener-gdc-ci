@@ -18,7 +18,7 @@ if ! command -v gdcloud >/dev/null 2>&1; then
 fi
 
 usage() {
-  echo "Usage: $0 [--config=<config_path>] [--virtual-garden-provider=<gdc|gke>]"
+  echo "Usage: $0 [--config=<config_path>]"
 }
 
 log_success() {
@@ -63,7 +63,6 @@ log_failure() {
 }
 
 CONFIG_FILE="$DEFAULT_CONFIG"
-VIRTUAL_GARDEN_PROVIDER="${VIRTUAL_GARDEN_PROVIDER:-gdc}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -84,19 +83,6 @@ while [[ $# -gt 0 ]]; do
       CONFIG_FILE="${1#*=}"
       shift
       ;;
-    --virtual-garden-provider)
-      if [[ $# -lt 2 ]]; then
-        log_failure "Error: --virtual-garden-provider requires a value"
-        usage >&2
-        exit 1
-      fi
-      VIRTUAL_GARDEN_PROVIDER="$2"
-      shift 2
-      ;;
-    --virtual-garden-provider=*)
-      VIRTUAL_GARDEN_PROVIDER="${1#*=}"
-      shift
-      ;;
     *)
       log_failure "Unknown argument: $1"
       usage >&2
@@ -104,15 +90,6 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-
-case "$VIRTUAL_GARDEN_PROVIDER" in
-  gdc|gke)
-    ;;
-  *)
-    log_failure "Unsupported --virtual-garden-provider '${VIRTUAL_GARDEN_PROVIDER}' (supported: 'gdc', 'gke')"
-    exit 1
-    ;;
-esac
 
 if [[ -z "$CONFIG_FILE" || ! -f "$CONFIG_FILE" ]]; then
   log_failure "Configuration file not found: $CONFIG_FILE"
@@ -170,28 +147,7 @@ refresh_virtual_garden_and_shoots() {
   fi
 }
 
-# 1. Refresh GCP GKE Clusters only when VIRTUAL_GARDEN_PROVIDER=gke
-if [[ "$VIRTUAL_GARDEN_PROVIDER" == "gke" ]]; then
-  GKE_CLUSTERS_COUNT=$(yq eval '(.gcp.gkeClusters // []) | length' "$CONFIG_FILE")
-  if [[ "$GKE_CLUSTERS_COUNT" -gt 0 && "$GKE_CLUSTERS_COUNT" != "null" ]]; then
-    log_success "Refreshing GCP GKE Clusters"
-    for (( i=0; i<GKE_CLUSTERS_COUNT; i++ )); do
-      GKE_CLUSTER_NAME=$(yq eval ".gcp.gkeClusters[$i].name" "$CONFIG_FILE")
-      GKE_REGION=$(yq eval ".gcp.gkeClusters[$i].zone" "$CONFIG_FILE")
-      GKE_PROJECT=$(yq eval ".gcp.gkeClusters[$i].project" "$CONFIG_FILE")
-
-      echo "Processing GKE Cluster: $GKE_CLUSTER_NAME in $GKE_REGION ($GKE_PROJECT)"
-
-      export KUBECONFIG="/tmp/kubeconfigs/${GKE_CLUSTER_NAME}-kubeconfig"
-      gcloud container clusters get-credentials "$GKE_CLUSTER_NAME" --region "$GKE_REGION" --project "$GKE_PROJECT" >&2
-      log_kubeconfig_refresh "$KUBECONFIG" "GKE Cluster kubeconfig"
-
-      refresh_virtual_garden_and_shoots "$KUBECONFIG" "$GKE_CLUSTER_NAME"
-    done
-  fi
-fi
-
-# 2. Refresh GDC Clusters
+# Refresh GDC Clusters
 log_success "Refreshing GDC Clusters"
 
 ORG_NAME=$(yq eval '.gdc.org' "$CONFIG_FILE")
@@ -253,9 +209,7 @@ refresh_gdc_user_cluster_list() {
   fi
 }
 
-if [[ "$VIRTUAL_GARDEN_PROVIDER" == "gdc" ]]; then
-  refresh_gdc_user_cluster_list ".gdc.virtualGardenUserClusters"
-fi
+refresh_gdc_user_cluster_list ".gdc.virtualGardenUserClusters"
 refresh_gdc_user_cluster_list ".gdc.soilPoolUserClusters"
 
 echo "All kubeconfigs refreshed successfully."

@@ -39,10 +39,10 @@ This directory provides local command-line utilities for inspecting and managing
 Run `./release-pipeline/cli.sh` from the repository root:
 
 ```bash
-./release-pipeline/cli.sh [--action=<status|fetch-kubeconfigs|teardown>] [--config=<path>] [--virtual-garden-provider=<gdc|gke>] [extra_args...]
+./release-pipeline/cli.sh [--action=<status|fetch-kubeconfigs|teardown>] [--config=<path>] [extra_args...]
 ```
 
-If `--config` is omitted, it defaults to [`pipeline-configurations/staging-release-pipeline-configuration.yaml`](../pipeline-configurations/staging-release-pipeline-configuration.yaml). `--virtual-garden-provider` defaults to `gdc`.
+If `--config` is omitted, it defaults to [`pipeline-configurations/staging-release-pipeline-configuration.yaml`](../pipeline-configurations/staging-release-pipeline-configuration.yaml).
 
 ### 1. View Cluster & Release Job Status (Default Action)
 

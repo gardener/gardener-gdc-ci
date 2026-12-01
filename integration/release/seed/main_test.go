@@ -57,7 +57,6 @@ var (
 	mcmArtifactsVersion          string
 	ccmArtifactsVersion          string
 	releaseConfigurationFilePath = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
-	virtualGardenProvider        = flag.String("virtual-garden-provider", "gdc", "the provider type hosting the Virtual Garden ('gke' or 'gdc')")
 )
 
 const (
@@ -138,7 +137,6 @@ func TestCreateSeedCluster(t *testing.T) {
 	releaseConfigData, err := releaseConfig.LoadReleaseTestConfig(
 		*releaseConfigurationFilePath,
 		gardenerArtifactsVersion,
-		releaseConfig.WithVirtualGardenProvider(*virtualGardenProvider),
 	)
 	if err != nil {
 		t.Fatalf("failed to load release configuration: %v", err)

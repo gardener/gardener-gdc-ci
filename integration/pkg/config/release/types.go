@@ -18,11 +18,8 @@ import (
 	"github.com/gardener/gardener-gdc-ci/integration/pkg/config"
 )
 
-// pipelineConfig holds the configurations for GCP and GDC air-gapped resources for the CI pipeline
+// pipelineConfig holds the configurations for GDC air-gapped resources for the CI pipeline
 type pipelineConfig struct {
-	// GCP holds the configurations for GCP resources.
-	GCP config.GCPConfig `yaml:"gcp"`
-
 	// GDC holds the configurations for GDC air-gapped resources.
 	GDC config.GDCConfig `yaml:"gdc"`
 

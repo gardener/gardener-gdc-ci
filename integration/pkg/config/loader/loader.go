@@ -24,10 +24,9 @@ import (
 
 // LoadConfigOptions holds the options for loading the configuration.
 type LoadConfigOptions struct {
-	ReleaseConfigPath     string
-	ContinuousConfigPath  string
-	GardenerVersion       string
-	VirtualGardenProvider string
+	ReleaseConfigPath    string
+	ContinuousConfigPath string
+	GardenerVersion      string
 }
 
 // LoadConfig loads the appropriate test configuration based on the provided options.
@@ -44,11 +43,7 @@ func LoadConfig(opts LoadConfigOptions) (*config.ReleaseTestConfig, error) {
 		if opts.GardenerVersion == "" {
 			return nil, fmt.Errorf("gardener artifacts version must be specified when loading release configuration")
 		}
-		var releaseOpts []release.Option
-		if opts.VirtualGardenProvider != "" {
-			releaseOpts = append(releaseOpts, release.WithVirtualGardenProvider(opts.VirtualGardenProvider))
-		}
-		return release.LoadReleaseTestConfig(opts.ReleaseConfigPath, opts.GardenerVersion, releaseOpts...)
+		return release.LoadReleaseTestConfig(opts.ReleaseConfigPath, opts.GardenerVersion)
 	}
 
 	return nil, fmt.Errorf("either --release-configuration-file-path or --continuous-configuration-file-path must be specified")
