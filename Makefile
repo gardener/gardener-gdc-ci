@@ -92,6 +92,7 @@ unittests:
 	@python3 ./scripts/release/update_dashboard_test.py
 	@python3 ./scripts/release/helpers/generate_release_notes_test.py
 	@python3 ./scripts/release/helpers/generate_component_descriptor_fragments_test.py
+	@python3 ./scripts/release/helpers/imagevector_test.py
 
 .PHONY: help
 help: ## Display available targets

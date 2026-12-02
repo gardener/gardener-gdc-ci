@@ -217,6 +217,49 @@ NONE
             self.assertIn("## Helm Charts", ext_full)
             self.assertIn("## Container (OCI) Images", ext_full)
 
+    def test_parse_image_update_handles_bare_and_digest_pinned_tags(self):
+        digest_a = "sha256:" + "a" * 64
+        digest_b = "sha256:" + "b" * 64
+
+        self.assertEqual(
+            grn.parse_image_update("cloud-controller-manager:v0.5.6:v0.5.7"),
+            ("cloud-controller-manager", "v0.5.6", "v0.5.7"),
+        )
+        self.assertEqual(
+            grn.parse_image_update(
+                f"cloud-controller-manager:v0.5.6@{digest_a}:v0.5.7@{digest_b}"
+            ),
+            ("cloud-controller-manager", "v0.5.6", "v0.5.7"),
+        )
+        self.assertEqual(
+            grn.parse_image_update(
+                f"cloud-controller-manager:v0.5.6@{digest_a}:v0.5.7"
+            ),
+            ("cloud-controller-manager", "v0.5.6", "v0.5.7"),
+        )
+        self.assertEqual(
+            grn.parse_image_update(
+                f"cloud-controller-manager::v0.5.7@{digest_b}"
+            ),
+            ("cloud-controller-manager", "", "v0.5.7"),
+        )
+        self.assertEqual(
+            grn.parse_image_update(
+                f"cloud-controller-manager:{digest_a}:v0.5.7@{digest_b}"
+            ),
+            ("cloud-controller-manager", digest_a, "v0.5.7"),
+        )
+
+        for malformed in (
+            "cloud-controller-manager:v0.5.6",
+            ":v0.5.6:v0.5.7",
+            "cloud-controller-manager:v0.5.6:v0.5.7:extra",
+            "cloud-controller-manager:v0.5.6@md5:1234:v0.5.7",
+        ):
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(ValueError):
+                    grn.parse_image_update(malformed)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,19 +224,30 @@ tag_and_bump_gdc_repository() {
   fi
 
   # If releasing gardener-extension-provider-gdc, update imagevector/images.yaml so the
-  # release commit and main branch record the certified MCM and CCM versions.
+  # release commit and main branch record the certified digest-pinned MCM and CCM versions.
   if [[ -f "${work_dir}/imagevector/images.yaml" ]]; then
     local prev_mcm_tag prev_ccm_tag prev_imagevector_file="${work_dir}/imagevector/images.yaml"
     if [[ -n "${effective_from_tag}" ]] && git -C "${work_dir}" show "${effective_from_tag}:imagevector/images.yaml" > "${work_dir}/prev-images.yaml" 2>/dev/null; then
       prev_imagevector_file="${work_dir}/prev-images.yaml"
     fi
-    prev_mcm_tag="$(read_imagevector_tag "${prev_imagevector_file}" "machine-controller-manager-provider-gdch")"
-    prev_ccm_tag="$(read_imagevector_tag "${prev_imagevector_file}" "cloud-controller-manager")"
+    prev_mcm_tag="$(read_imagevector_version "${prev_imagevector_file}" "machine-controller-manager-provider-gdch")"
+    prev_ccm_tag="$(read_imagevector_version "${prev_imagevector_file}" "cloud-controller-manager")"
     rm -f "${work_dir}/prev-images.yaml"
+    local mcm_digest="${MCM_IMAGE_DIGEST:-}"
+    local ccm_digest="${CCM_IMAGE_DIGEST:-}"
+    if [[ -z "${mcm_digest}" ]]; then
+      mcm_digest="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/machine-controller-manager-provider-gdch:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+    fi
+    if [[ -z "${ccm_digest}" ]]; then
+      ccm_digest="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/cloud-controller-manager-gdch:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+    fi
     update_extension_imagevector "${work_dir}/imagevector/images.yaml" \
       "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
       "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" \
-      "${PUBLIC_REGISTRY}"
+      "${PUBLIC_REGISTRY}" \
+      "${mcm_digest}" \
+      "${ccm_digest}"
+    validate_imagevector_for_release "${work_dir}/imagevector/images.yaml"
     extra_notes_args+=(
       "--image-update" "machine-controller-manager-provider-gdch:${prev_mcm_tag}:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}"
       "--image-update" "cloud-controller-manager:${prev_ccm_tag}:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}"
@@ -394,6 +405,8 @@ build_and_publish_extension_release_images() {
   local repo_url="$1"
   local exact_sha="$2"
   local release_ver="$3"
+  local mcm_digest="${4:-${MCM_IMAGE_DIGEST:-}}"
+  local ccm_digest="${5:-${CCM_IMAGE_DIGEST:-}}"
 
   local ext_build_dir
   ext_build_dir="$(mktemp -d)"
@@ -402,11 +415,21 @@ build_and_publish_extension_release_images() {
   git clone "${repo_url}" "${ext_build_dir}" >/dev/null 2>&1
   git -C "${ext_build_dir}" checkout "${exact_sha}" >/dev/null 2>&1
 
-  echo "Applying imagevector/images.yaml updates (MCM=${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}, CCM=${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}) on commit ${exact_sha}..."
+  if [[ -z "${mcm_digest}" ]]; then
+    mcm_digest="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/machine-controller-manager-provider-gdch:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+  fi
+  if [[ -z "${ccm_digest}" ]]; then
+    ccm_digest="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/cloud-controller-manager-gdch:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+  fi
+
+  echo "Applying imagevector/images.yaml updates (MCM=${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}@${mcm_digest}, CCM=${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}@${ccm_digest}) on commit ${exact_sha}..."
   update_extension_imagevector "${ext_build_dir}/imagevector/images.yaml" \
     "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
     "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" \
-    "${PUBLIC_REGISTRY}"
+    "${PUBLIC_REGISTRY}" \
+    "${mcm_digest}" \
+    "${ccm_digest}"
+  validate_imagevector_for_release "${ext_build_dir}/imagevector/images.yaml"
   echo "${release_ver}" > "${ext_build_dir}/VERSION"
 
   # Scan the release source before building or publishing its images.
@@ -465,12 +488,23 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
 
   # 3. Release gardener-extension-provider-gdc last (if changed directly or transitively via MCM/CCM)
   if [[ "${EXT_NEEDS_RELEASE}" == "true" ]]; then
+    # Resolve the immutable OCI manifest/index digests of the release-registry MCM and CCM
+    # images once so the compiled extension binary and the tagged Git commit record the
+    # exact same `<tag>@sha256:<digest>` values (whether newly promoted or reused).
+    echo "Resolving immutable SHA256 digests for certified subcomponent images in ${PUBLIC_REGISTRY}..."
+    MCM_IMAGE_DIGEST="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/machine-controller-manager-provider-gdch:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+    CCM_IMAGE_DIGEST="$(retry_with_backoff resolve_image_digest "${PUBLIC_REGISTRY}/cloud-controller-manager-gdch:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}")"
+    echo "  machine-controller-manager-provider-gdch: ${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}@${MCM_IMAGE_DIGEST}"
+    echo "  cloud-controller-manager-gdch:            ${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}@${CCM_IMAGE_DIGEST}"
+
     # First: Clone extension-provider at exact tested commit SHA, apply imagevector/images.yaml,
     # compile & build Docker images, and push them directly to Gardener Release Registry
     build_and_publish_extension_release_images \
       "${EXT_REPO}" \
       "${EXT_COMMIT_SHA}" \
-      "${EXTENSION_GDC_ARTIFACTS_VERSION}"
+      "${EXTENSION_GDC_ARTIFACTS_VERSION}" \
+      "${MCM_IMAGE_DIGEST}" \
+      "${CCM_IMAGE_DIGEST}"
 
     EXT_NOTES_ARGS=(
       --helm-chart "admission-gdch-application-helm=${PUBLIC_REGISTRY}/charts/admission-gdch-application-helm:${EXT_CHART_VERSION}"

@@ -10,6 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/helpers/constants.sh"
 # shellcheck source=scripts/ci-common.sh
 source "${REPO_ROOT}/scripts/ci-common.sh"
+# shellcheck source=scripts/release/helpers/imagevector.sh
+source "${SCRIPT_DIR}/helpers/imagevector.sh"
 
 echo "=== Stage 1: Build and Push Candidate Artifacts (GitHub -> GHCR) ==="
 
@@ -66,6 +68,27 @@ has_code_changes_since_tag() {
     return 1
   fi
   return 0
+}
+
+ext_imagevector_is_out_of_sync() {
+  local images_yaml="$1"
+  local expected_mcm_ver="$2"
+  local expected_ccm_ver="$3"
+  if [[ ! -f "${images_yaml}" ]]; then
+    return 1
+  fi
+  local mcm_raw_tag ccm_raw_tag mcm_ver ccm_ver mcm_digest ccm_digest
+  mcm_raw_tag="$(read_imagevector_tag "${images_yaml}" "machine-controller-manager-provider-gdch" 2>/dev/null || echo "")"
+  ccm_raw_tag="$(read_imagevector_tag "${images_yaml}" "cloud-controller-manager" 2>/dev/null || echo "")"
+  mcm_ver="$(strip_imagevector_digest "${mcm_raw_tag}")"
+  ccm_ver="$(strip_imagevector_digest "${ccm_raw_tag}")"
+  mcm_digest="$(extract_imagevector_digest "${mcm_raw_tag}")"
+  ccm_digest="$(extract_imagevector_digest "${ccm_raw_tag}")"
+  if [[ ( -n "${mcm_raw_tag}" && ( "${mcm_ver}" != "${expected_mcm_ver}" || -z "${mcm_digest}" ) ) || \
+        ( -n "${ccm_raw_tag}" && ( "${ccm_ver}" != "${expected_ccm_ver}" || -z "${ccm_digest}" ) ) ]]; then
+    return 0
+  fi
+  return 1
 }
 
 ext_release_has_ocm_descriptor() {
@@ -126,13 +149,8 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
   fi
 
   EXT_IMAGEVECTOR_OUT_OF_SYNC="false"
-  if [[ -f "${EXT_DIR}/imagevector/images.yaml" ]]; then
-    EXT_IMAGEVECTOR_MCM_TAG="$(yq -r '.images[] | select(.name == "machine-controller-manager-provider-gdch") | .tag // ""' "${EXT_DIR}/imagevector/images.yaml" 2>/dev/null || echo "")"
-    EXT_IMAGEVECTOR_CCM_TAG="$(yq -r '.images[] | select(.name == "cloud-controller-manager") | .tag // ""' "${EXT_DIR}/imagevector/images.yaml" 2>/dev/null || echo "")"
-    if [[ ( -n "${EXT_IMAGEVECTOR_MCM_TAG}" && "${EXT_IMAGEVECTOR_MCM_TAG}" != "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" ) || \
-          ( -n "${EXT_IMAGEVECTOR_CCM_TAG}" && "${EXT_IMAGEVECTOR_CCM_TAG}" != "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" ) ]]; then
-      EXT_IMAGEVECTOR_OUT_OF_SYNC="true"
-    fi
+  if ext_imagevector_is_out_of_sync "${EXT_DIR}/imagevector/images.yaml" "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}"; then
+    EXT_IMAGEVECTOR_OUT_OF_SYNC="true"
   fi
 
   if has_code_changes_since_tag "${EXT_DIR}" "${EXT_LAST_TAG}" || [[ "${MCM_NEEDS_RELEASE}" == "true" || "${CCM_NEEDS_RELEASE}" == "true" || "${EXT_IMAGEVECTOR_OUT_OF_SYNC}" == "true" ]]; then
