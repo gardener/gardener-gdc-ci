@@ -12,6 +12,8 @@ source "${SCRIPT_DIR}/helpers/constants.sh"
 source "${REPO_ROOT}/scripts/ci-common.sh"
 # shellcheck source=scripts/release/helpers/imagevector.sh
 source "${SCRIPT_DIR}/helpers/imagevector.sh"
+# shellcheck source=scripts/release/helpers/github_release.sh
+source "${SCRIPT_DIR}/helpers/github_release.sh"
 
 echo "=== Stage 8: Promote Certified Artifacts from GHCR to Gardener Registry ==="
 
@@ -183,12 +185,13 @@ generate_subcomponent_notes_for_range() {
 tag_and_bump_gdc_repository() {
   local repo_url="$1"
   local ref="$2"
-  local release_ver="$3"
-  local next_op="$4"
-  local last_tag="$5"
-  local subcomponent_notes_out="$6"
-  local persist_notes_out="$7"
-  shift 7
+  local certified_sha="$3"
+  local release_ver="$4"
+  local next_op="$5"
+  local last_tag="$6"
+  local subcomponent_notes_out="$7"
+  local persist_notes_out="$8"
+  shift 8
   local extra_notes_args=("$@")
 
   local repo_slug="${repo_url#https://github.com/}"
@@ -201,8 +204,11 @@ tag_and_bump_gdc_repository() {
   fi
 
   local auth_url="https://x-access-token:${push_token}@github.com/${repo_slug}.git"
-  local work_dir
+  local work_dir bump_stage_dir
   work_dir="$(mktemp -d)"
+  bump_stage_dir="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${work_dir}' '${bump_stage_dir}'; trap - RETURN" RETURN
 
   echo "Tagging ${repo_slug} with release ${release_ver} (last_tag=${last_tag:-none}, next_version=${next_op})..."
   git clone "${auth_url}" "${work_dir}" >/dev/null 2>&1
@@ -212,19 +218,39 @@ tag_and_bump_gdc_repository() {
     target_branch="${ref}"
   fi
   git -C "${work_dir}" checkout "${target_branch}" >/dev/null 2>&1
-  git -C "${work_dir}" config user.name "github-actions[bot]"
-  git -C "${work_dir}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-  git -C "${work_dir}" config commit.gpgsign false
-  git -C "${work_dir}" config tag.gpgSign false
-  git -C "${work_dir}" config tag.forceSignAnnotated false
+
+  local tag_commit_sha
+  if [[ -n "${certified_sha}" ]]; then
+    tag_commit_sha="$(git -C "${work_dir}" rev-parse --verify "${certified_sha}^{commit}")"
+    git -C "${work_dir}" checkout --detach "${tag_commit_sha}" >/dev/null 2>&1
+  else
+    tag_commit_sha="$(git -C "${work_dir}" rev-parse --verify "HEAD^{commit}")"
+  fi
 
   local effective_from_tag="${last_tag}"
   if [[ "${effective_from_tag}" == "${release_ver}" ]]; then
     effective_from_tag="$(git -C "${work_dir}" tag --list 'v*' --sort=-v:refname | grep -vxF "${release_ver}" | head -n 1 || true)"
   fi
 
-  # If releasing gardener-extension-provider-gdc, update imagevector/images.yaml so the
-  # release commit and main branch record the certified MCM and CCM versions.
+  # Stage post-release bump files relative to origin/${target_branch} without mutating
+  # the checked-out certified tree (so tag diff checks and release notes stay exact).
+  local bump_files=()
+  local next_dev_ver=""
+  if [[ "${next_op}" != "noop" ]]; then
+    next_dev_ver="$(compute_next_dev_version "${release_ver}" "${next_op}")"
+    if [[ -n "${next_dev_ver}" ]]; then
+      local current_branch_version=""
+      current_branch_version="$(git -C "${work_dir}" show "origin/${target_branch}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+      if [[ "${current_branch_version}" != "${next_dev_ver}" ]]; then
+        echo "${next_dev_ver}" > "${bump_stage_dir}/VERSION"
+        bump_files+=("VERSION")
+      fi
+    fi
+  fi
+
+  # If releasing gardener-extension-provider-gdc, record certified MCM/CCM image updates
+  # in release notes and stage the updated imagevector/images.yaml for the post-release PR
+  # (the published extension Docker images already have this update baked in).
   if [[ -f "${work_dir}/imagevector/images.yaml" ]]; then
     local prev_mcm_tag prev_ccm_tag prev_imagevector_file="${work_dir}/imagevector/images.yaml"
     if [[ -n "${effective_from_tag}" ]] && git -C "${work_dir}" show "${effective_from_tag}:imagevector/images.yaml" > "${work_dir}/prev-images.yaml" 2>/dev/null; then
@@ -233,10 +259,21 @@ tag_and_bump_gdc_repository() {
     prev_mcm_tag="$(read_imagevector_tag "${prev_imagevector_file}" "machine-controller-manager-provider-gdch")"
     prev_ccm_tag="$(read_imagevector_tag "${prev_imagevector_file}" "cloud-controller-manager")"
     rm -f "${work_dir}/prev-images.yaml"
-    update_extension_imagevector "${work_dir}/imagevector/images.yaml" \
-      "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
-      "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" \
-      "${PUBLIC_REGISTRY}"
+
+    if git -C "${work_dir}" cat-file -e "origin/${target_branch}:imagevector/images.yaml" 2>/dev/null; then
+      mkdir -p "${bump_stage_dir}/imagevector"
+      git -C "${work_dir}" show "origin/${target_branch}:imagevector/images.yaml" > "${bump_stage_dir}/imagevector/images.yaml.orig"
+      cp "${bump_stage_dir}/imagevector/images.yaml.orig" "${bump_stage_dir}/imagevector/images.yaml"
+      update_extension_imagevector "${bump_stage_dir}/imagevector/images.yaml" \
+        "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
+        "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" \
+        "${PUBLIC_REGISTRY}"
+      if ! cmp -s "${bump_stage_dir}/imagevector/images.yaml.orig" "${bump_stage_dir}/imagevector/images.yaml"; then
+        bump_files+=("imagevector/images.yaml")
+      fi
+      rm -f "${bump_stage_dir}/imagevector/images.yaml.orig"
+    fi
+
     extra_notes_args+=(
       "--image-update" "machine-controller-manager-provider-gdch:${prev_mcm_tag}:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}"
       "--image-update" "cloud-controller-manager:${prev_ccm_tag}:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}"
@@ -259,8 +296,8 @@ tag_and_bump_gdc_repository() {
     fi
   fi
 
-  # Generate SAP Gardener-formatted release notes before creating the release commit
-  local notes_file="${work_dir}/release-notes.md"
+  # Generate SAP Gardener-formatted release notes from the exact certified commit
+  local notes_file="${bump_stage_dir}/.release-notes.md"
   local sub_args=()
   if [[ -n "${subcomponent_notes_out}" ]]; then
     sub_args=("--subcomponent-output" "${subcomponent_notes_out}")
@@ -280,35 +317,15 @@ tag_and_bump_gdc_repository() {
     cp "${notes_file}" "${persist_notes_out}"
   fi
 
-  # 1. Commit `release vX.Y.Z` (stripping `-dev` in VERSION + updated imagevector/images.yaml if present), tag `vX.Y.Z`, and push.
-  # Idempotent on retry: if `refs/tags/${release_ver}` already exists on origin with identical code/imagevector state,
-  # skip creating a duplicate release commit on top of the post-release `-dev` branch commit.
-  local tag_already_matches="false"
-  if git -C "${work_dir}" rev-parse -q --verify "refs/tags/${release_ver}" >/dev/null 2>&1; then
-    if git -C "${work_dir}" diff --quiet "refs/tags/${release_ver}" -- . ':!VERSION'; then
-      tag_already_matches="true"
-    fi
-  fi
+  # 1. Tag the already-merged certified commit directly (no direct push to protected branch,
+  #    no force-push on immutable release tags).
+  ensure_release_tag "${work_dir}" "${repo_slug}" "${release_ver}" "${tag_commit_sha}" "${push_token}"
 
-  if [[ "${tag_already_matches}" == "true" ]]; then
-    echo "Tag ${release_ver} already exists on ${repo_slug} with matching content; skipping duplicate tag push."
-  else
-    echo "${release_ver}" > "${work_dir}/VERSION"
-    git -C "${work_dir}" add VERSION
-    if [[ -f "${work_dir}/imagevector/images.yaml" ]]; then
-      git -C "${work_dir}" add imagevector/images.yaml
-    fi
-    if ! git -C "${work_dir}" diff --cached --quiet; then
-      git -C "${work_dir}" commit -s -m "release ${release_ver}"
-    fi
-    git -C "${work_dir}" tag -f "${release_ver}"
-    git -C "${work_dir}" push origin "HEAD:refs/heads/${target_branch}" "+refs/tags/${release_ver}"
-  fi
-
-  # Create or update GitHub Release with Gardener-structured release notes
+  # 2. Create or update GitHub Release referencing the verified tag.
   if ! GH_TOKEN="${push_token}" gh release view "${release_ver}" --repo "${repo_slug}" >/dev/null 2>&1; then
     GH_TOKEN="${push_token}" gh release create "${release_ver}" \
       --repo "${repo_slug}" \
+      --verify-tag \
       --title "${release_ver}" \
       --notes-file "${notes_file}"
   else
@@ -318,21 +335,16 @@ tag_and_bump_gdc_repository() {
       --notes-file "${notes_file}"
   fi
 
-  # 2. Bump `VERSION` to next `-dev` version and push directly to target branch
-  if [[ "${next_op}" != "noop" ]]; then
-    local next_dev_ver
-    next_dev_ver="$(compute_next_dev_version "${release_ver}" "${next_op}")"
-    if [[ -n "${next_dev_ver}" ]]; then
-      echo "${next_dev_ver}" > "${work_dir}/VERSION"
-      git -C "${work_dir}" add VERSION
-      if ! git -C "${work_dir}" diff --cached --quiet; then
-        git -C "${work_dir}" commit -s -m "next version: ${next_dev_ver}"
-        git -C "${work_dir}" push origin "HEAD:refs/heads/${target_branch}"
-      fi
-    fi
-  fi
-
-  rm -rf "${work_dir}"
+  # 3. Open (or update) a post-release bump PR via GraphQL createCommitOnBranch so branch
+  #    protection rulesets (pull_request, update, required_signatures) are respected.
+  open_or_update_post_release_bump_pr \
+    "${repo_slug}" \
+    "${target_branch}" \
+    "${release_ver}" \
+    "${next_dev_ver}" \
+    "${push_token}" \
+    "${bump_stage_dir}" \
+    ${bump_files[@]+"${bump_files[@]}"}
 }
 
 # Run gosec SAST on the extension source tree (already cloned at the certified commit)
@@ -438,6 +450,7 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
     tag_and_bump_gdc_repository \
       "${MCM_REPO}" \
       "${MCM_REF}" \
+      "${MCM_COMMIT_SHA}" \
       "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
       "${NEXT_VERSION}" \
       "${MCM_LAST_TAG}" \
@@ -453,6 +466,7 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
     tag_and_bump_gdc_repository \
       "${CCM_REPO}" \
       "${CCM_REF}" \
+      "${CCM_COMMIT_SHA}" \
       "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" \
       "${NEXT_VERSION}" \
       "${CCM_LAST_TAG}" \
@@ -489,11 +503,12 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
       EXT_NOTES_ARGS+=(--subcomponent-notes "${CCM_SUBCOMPONENT_NOTES}")
     fi
 
-    # Final step: Update main branch directly with the desired change in imagevector/images.yaml,
-    # commit & tag release, create GitHub Release with cascaded release notes, and bump VERSION to next -dev
+    # Final step: Tag the exact certified commit, create GitHub Release with cascaded
+    # release notes, and open a post-release PR updating VERSION and imagevector/images.yaml.
     tag_and_bump_gdc_repository \
       "${EXT_REPO}" \
       "${EXT_REF}" \
+      "${EXT_COMMIT_SHA}" \
       "${EXTENSION_GDC_ARTIFACTS_VERSION}" \
       "${NEXT_VERSION}" \
       "${EXT_LAST_TAG}" \
