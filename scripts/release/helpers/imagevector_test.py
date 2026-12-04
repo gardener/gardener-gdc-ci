@@ -5,6 +5,7 @@
 
 """Unit tests for imagevector digest-pinning helpers and release-script integration."""
 
+import base64
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 IMAGEVECTOR_SH = REPO_ROOT / "scripts" / "release" / "helpers" / "imagevector.sh"
+GITHUB_RELEASE_SH = REPO_ROOT / "scripts" / "release" / "helpers" / "github_release.sh"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "release" / "1-build_and_push_artifacts.sh"
 TEST_SCRIPT = REPO_ROOT / "scripts" / "release" / "6-test_shoot.sh"
 PUBLISH_SCRIPT = REPO_ROOT / "scripts" / "release" / "8-publish_release_artifacts.sh"
@@ -684,7 +686,8 @@ class ImageVectorHelpersTest(unittest.TestCase):
 
         publish_text = PUBLISH_SCRIPT.read_text(encoding="utf-8")
         self.assertIn(
-            'update_extension_imagevector_csi "${work_dir}/imagevector/images.yaml" "${CSI_IMAGE_DIGESTS_FILE:-}"', publish_text
+            'update_extension_imagevector_csi "${bump_stage_dir}/imagevector/images.yaml" "${CSI_IMAGE_DIGESTS_FILE:-}"',
+            publish_text,
         )
         self.assertIn(
             'update_extension_imagevector_csi "${ext_build_dir}/imagevector/images.yaml" "${CSI_IMAGE_DIGESTS_FILE:-}"',
@@ -705,7 +708,7 @@ class ImageVectorHelpersTest(unittest.TestCase):
         self.assertIn('read_imagevector_version "${prev_imagevector_file}" "cloud-controller-manager"', publish_text)
         self.assertIn('resolve_image_digest "${PUBLIC_REGISTRY}/machine-controller-manager-provider-gdch:${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}"', publish_text)
         self.assertIn('resolve_image_digest "${PUBLIC_REGISTRY}/cloud-controller-manager-gdch:${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}"', publish_text)
-        self.assertIn('validate_imagevector_for_release "${work_dir}/imagevector/images.yaml"', publish_text)
+        self.assertIn('validate_imagevector_for_release "${bump_stage_dir}/imagevector/images.yaml"', publish_text)
         self.assertIn('validate_imagevector_for_release "${ext_build_dir}/imagevector/images.yaml"', publish_text)
 
     @unittest.skipUnless(shutil.which("yq") and shutil.which("jq") and shutil.which("git"), "requires yq, jq, git")
@@ -722,6 +725,8 @@ class ImageVectorHelpersTest(unittest.TestCase):
             seed_repo = root / "seed"
             bin_dir = root / "bin"
             bin_dir.mkdir()
+            gh_calls_file = root / "gh-calls.jsonl"
+            main_head_file = root / "main-head.txt"
 
             subprocess.check_call(["git", "init", "--bare", "-q", "-b", "main", str(bare_repo)])
             subprocess.check_call(["git", "clone", "-q", str(bare_repo), str(seed_repo)])
@@ -751,8 +756,12 @@ class ImageVectorHelpersTest(unittest.TestCase):
             subprocess.check_call(["git", "-C", str(seed_repo), "add", "VERSION"])
             subprocess.check_call(["git", "-C", str(seed_repo), "commit", "-q", "-m", "next version: v0.5.8-dev"])
             subprocess.check_call(["git", "-C", str(seed_repo), "push", "-q", "origin", "main", "--tags"])
+            certified_sha = subprocess.check_output(
+                ["git", "-C", str(seed_repo), "rev-parse", "HEAD"], text=True
+            ).strip()
+            main_head_file.write_text(certified_sha + "\n", encoding="utf-8")
 
-            # Stub docker (resolves digests) and gh (no-op release API)
+            # Stub docker (resolves digests) and gh (records tag, release, GraphQL commit, and PR calls)
             make_executable(
                 bin_dir / "docker",
                 textwrap.dedent(
@@ -767,7 +776,63 @@ class ImageVectorHelpersTest(unittest.TestCase):
                     """
                 ),
             )
-            make_executable(bin_dir / "gh", "#!/usr/bin/env bash\nexit 0\n")
+            make_executable(
+                bin_dir / "gh",
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import json
+                    import os
+                    import sys
+
+                    calls_file = os.environ["MOCK_GH_CALLS_FILE"]
+                    main_head = open(os.environ["MOCK_GH_MAIN_HEAD_FILE"], encoding="utf-8").read().strip()
+                    args = sys.argv[1:]
+                    record = {"args": args}
+                    if "--input" in args:
+                        with open(args[args.index("--input") + 1], encoding="utf-8") as f:
+                            record["input"] = json.load(f)
+                    with open(calls_file, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(record) + "\\n")
+
+                    if args[:3] == ["api", "-X", "POST"] and any("/git/refs" in a for a in args):
+                        print(json.dumps({"ref": "created"}))
+                        sys.exit(0)
+                    if args[:1] == ["api"] and any("/git/ref/heads/" in a for a in args):
+                        endpoint = next(a for a in args if "/git/ref/heads/" in a)
+                        if endpoint.endswith("/git/ref/heads/main"):
+                            print(main_head)
+                            sys.exit(0)
+                        sys.exit(1)
+                    if args[:1] == ["api"] and any("/contents/" in a for a in args):
+                        sys.exit(1)
+                    if args[:2] == ["api", "graphql"]:
+                        print(json.dumps({
+                            "data": {
+                                "createCommitOnBranch": {
+                                    "commit": {
+                                        "oid": "9999999999999999999999999999999999999999",
+                                        "url": "https://github.com/gardener/gardener-extension-provider-gdc/commit/9999999",
+                                        "signature": {"isValid": True},
+                                    }
+                                }
+                            }
+                        }))
+                        sys.exit(0)
+                    if args[:2] == ["release", "view"]:
+                        sys.exit(1)
+                    if args[:2] in (["release", "create"], ["release", "edit"]):
+                        sys.exit(0)
+                    if args[:2] == ["pr", "list"]:
+                        sys.exit(0)
+                    if args[:2] == ["pr", "create"]:
+                        print("https://github.com/gardener/gardener-extension-provider-gdc/pull/99")
+                        sys.exit(0)
+                    sys.stderr.write(f"unexpected gh invocation: {args}\\n")
+                    sys.exit(2)
+                    """
+                ),
+            )
 
             notes_out = root / "release-notes.md"
             ci_common_sh = REPO_ROOT / "scripts" / "ci-common.sh"
@@ -781,6 +846,8 @@ class ImageVectorHelpersTest(unittest.TestCase):
                 "CCM_REPO": "https://github.com/GoogleCloudPlatform/cloud-provider-gdc.git",
                 "SCRIPT_DIR": str(script_dir),
                 "CSI_IMAGE_DIGESTS_FILE": str(csi_digests_file),
+                "MOCK_GH_CALLS_FILE": str(gh_calls_file),
+                "MOCK_GH_MAIN_HEAD_FILE": str(main_head_file),
                 "RETRY_INITIAL_DELAY_SECONDS": "0",
                 "GIT_CONFIG_COUNT": "1",
                 "GIT_CONFIG_KEY_0": f"url.file://{bare_repo}.insteadOf",
@@ -788,31 +855,53 @@ class ImageVectorHelpersTest(unittest.TestCase):
             }
             res = self._run_bash(
                 f'source "{ci_common_sh}"\n'
+                f'source "{GITHUB_RELEASE_SH}"\n'
                 + fn_block
                 + f'\ntag_and_bump_gdc_repository "https://github.com/gardener/gardener-extension-provider-gdc.git" '
-                + f'"main" "v0.5.8" "bump-patch" "v0.5.7" "" "{notes_out}"\n',
+                + f'"main" "{certified_sha}" "v0.5.8" "bump-patch" "v0.5.7" "" "{notes_out}"\n',
                 extra_env=env,
                 prepend_path=bin_dir,
             )
             self.assertEqual(res.returncode, 0, msg=f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
 
-            tagged_iv = subprocess.check_output(
-                ["git", "-C", str(bare_repo), "show", "v0.5.8:imagevector/images.yaml"],
-                text=True,
+            # Protected main branch must not be mutated via direct git push.
+            self.assertEqual(
+                subprocess.check_output(["git", "-C", str(bare_repo), "rev-parse", "refs/heads/main"], text=True).strip(),
+                certified_sha,
             )
-            self.assertIn(f"v0.5.9@{DIGEST_MCM}", tagged_iv)
-            self.assertIn(f"v0.5.7@{DIGEST_CCM}", tagged_iv)
+
+            gh_calls = [json.loads(line) for line in gh_calls_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            post_ref_calls = [c for c in gh_calls if c["args"][:3] == ["api", "-X", "POST"]]
+            tag_calls = [c for c in post_ref_calls if "ref=refs/tags/v0.5.8" in c["args"]]
+            self.assertEqual(len(tag_calls), 1)
+            self.assertIn(f"sha={certified_sha}", tag_calls[0]["args"])
+
+            gql_calls = [c for c in gh_calls if c["args"][:2] == ["api", "graphql"]]
+            self.assertEqual(len(gql_calls), 1)
+            gql_input = gql_calls[0]["input"]["variables"]["input"]
+            self.assertEqual(gql_input["branch"]["branchName"], "chore/post-release-bump-v0.5.8")
+            additions = {
+                a["path"]: base64.b64decode(a["contents"]).decode("utf-8")
+                for a in gql_input["fileChanges"]["additions"]
+            }
+            self.assertEqual(additions["VERSION"], "v0.5.9-dev\n")
+            staged_iv = additions["imagevector/images.yaml"]
+            self.assertIn(f"v0.5.9@{DIGEST_MCM}", staged_iv)
+            self.assertIn(f"v0.5.7@{DIGEST_CCM}", staged_iv)
             for _, _, image, tag in CSI_IMAGES:
                 self.assertRegex(
-                    tagged_iv, rf"repository: {re.escape(CSI_LISTED_REGISTRY)}/{image}\n\s+tag: {re.escape(tag)}@{DIGEST_CSI}\n"
+                    staged_iv,
+                    rf"repository: {re.escape(CSI_LISTED_REGISTRY)}/{image}\n\s+tag: {re.escape(tag)}@{DIGEST_CSI}\n",
                 )
 
             notes_text = notes_out.read_text(encoding="utf-8")
             self.assertIn("`machine-controller-manager-provider-gdch`: `v0.5.8` -> `v0.5.9`", notes_text)
             self.assertNotIn("`cloud-controller-manager`:", notes_text)
 
-            # Now introduce a forbidden `:latest` entry on main and verify fail-closed before tagging v0.5.9
-            subprocess.check_call(["git", "-C", str(seed_repo), "pull", "-q", "origin", "main"])
+            # Record the v0.5.8 tag in bare_repo (as GitHub REST API would), then introduce a
+            # forbidden `:latest` entry on main and verify fail-closed before tagging v0.5.9.
+            subprocess.check_call(["git", "-C", str(bare_repo), "update-ref", "refs/tags/v0.5.8", certified_sha])
+            subprocess.check_call(["git", "-C", str(seed_repo), "pull", "-q", "origin", "main", "--tags"])
             (seed_repo / "imagevector" / "images.yaml").write_text(
                 sample_images_yaml(
                     f"v0.5.7@{DIGEST_CCM}",
@@ -825,19 +914,27 @@ class ImageVectorHelpersTest(unittest.TestCase):
             subprocess.check_call(["git", "-C", str(seed_repo), "add", "imagevector/images.yaml"])
             subprocess.check_call(["git", "-C", str(seed_repo), "commit", "-q", "-m", "add latest tag"])
             subprocess.check_call(["git", "-C", str(seed_repo), "push", "-q", "origin", "main"])
+            latest_sha = subprocess.check_output(
+                ["git", "-C", str(seed_repo), "rev-parse", "HEAD"], text=True
+            ).strip()
+            main_head_file.write_text(latest_sha + "\n", encoding="utf-8")
+            gh_calls_file.write_text("", encoding="utf-8")
 
             res_fail = self._run_bash(
                 f'source "{ci_common_sh}"\n'
+                f'source "{GITHUB_RELEASE_SH}"\n'
                 + fn_block
                 + f'\ntag_and_bump_gdc_repository "https://github.com/gardener/gardener-extension-provider-gdc.git" '
-                + f'"main" "v0.5.9" "bump-patch" "v0.5.8" "" "{notes_out}"\n',
+                + f'"main" "{latest_sha}" "v0.5.9" "bump-patch" "v0.5.8" "" "{notes_out}"\n',
                 extra_env=env,
                 prepend_path=bin_dir,
             )
             self.assertNotEqual(res_fail.returncode, 0)
             self.assertIn("latest", res_fail.stderr.lower())
-            tags = subprocess.check_output(["git", "-C", str(bare_repo), "tag", "--list"], text=True).splitlines()
-            self.assertNotIn("v0.5.9", tags)
+            fail_gh_calls = [
+                json.loads(line) for line in gh_calls_file.read_text(encoding="utf-8").splitlines() if line.strip()
+            ]
+            self.assertEqual(fail_gh_calls, [])
 
 
 if __name__ == "__main__":
