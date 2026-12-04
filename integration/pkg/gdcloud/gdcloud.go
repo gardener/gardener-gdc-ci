@@ -74,7 +74,7 @@ func NewTestingClient(caDataPath, serviceaccountPath string, consoleURL string) 
 			if setSSLCertFile {
 				restoreSSLCertFile(prevSSLCertFile, hadSSLCertFile)
 			}
-			os.RemoveAll(configDir)
+			_ = os.RemoveAll(configDir)
 		}
 	}()
 
@@ -119,8 +119,8 @@ func NewTestingClientFromLocalSession(caDataPath, consoleURL string) (client *Te
 	if xdgConfigHome == "" {
 		xdgConfigHome = filepath.Join(homeDir, ".config")
 	}
-	localGDCloudDir := filepath.Join(xdgConfigHome, "gdcloud")
-	if info, statErr := os.Stat(localGDCloudDir); statErr != nil || !info.IsDir() {
+	localGDCloudDir := filepath.Clean(filepath.Join(xdgConfigHome, "gdcloud"))
+	if info, statErr := os.Stat(localGDCloudDir); statErr != nil || !info.IsDir() { // #nosec G703 -- developer's local XDG_CONFIG_HOME/gdcloud directory
 		return nil, fmt.Errorf("no local gdcloud session found at %q (run 'gdcloud auth login' or set GDC_RELEASE_SERVICE_ACCOUNT_KEY / GDC_SERVICE_ACCOUNT_FILE)", localGDCloudDir)
 	}
 
@@ -137,7 +137,7 @@ func NewTestingClientFromLocalSession(caDataPath, consoleURL string) (client *Te
 			if setSSLCertFile {
 				restoreSSLCertFile(prevSSLCertFile, hadSSLCertFile)
 			}
-			os.RemoveAll(configDir)
+			_ = os.RemoveAll(configDir)
 		}
 	}()
 
@@ -178,15 +178,28 @@ func NewTestingClientFromLocalSession(caDataPath, consoleURL string) (client *Te
 }
 
 func copyDirRecursive(srcDir, dstDir string) error {
-	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
+	srcRoot, err := os.OpenRoot(filepath.Clean(srcDir)) // #nosec G703 -- developer's local gdcloud config directory
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcRoot.Close() }()
+
+	if err := os.MkdirAll(filepath.Clean(dstDir), 0700); err != nil {
+		return err
+	}
+	dstRoot, err := os.OpenRoot(filepath.Clean(dstDir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	return fs.WalkDir(srcRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
+		if rel == "." {
+			return nil
 		}
-		targetPath := filepath.Join(dstDir, rel)
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -194,20 +207,20 @@ func copyDirRecursive(srcDir, dstDir string) error {
 		mode := info.Mode()
 		switch {
 		case mode.IsDir():
-			return os.MkdirAll(targetPath, mode.Perm()|0700)
+			return dstRoot.MkdirAll(rel, mode.Perm()|0700)
 		case mode&os.ModeSymlink != 0:
-			linkTarget, err := os.Readlink(path)
+			linkTarget, err := srcRoot.Readlink(rel)
 			if err != nil {
 				return err
 			}
-			return os.Symlink(linkTarget, targetPath)
+			return dstRoot.Symlink(linkTarget, rel)
 		case mode.IsRegular():
-			in, err := os.Open(path)
+			in, err := srcRoot.Open(rel)
 			if err != nil {
 				return err
 			}
-			defer in.Close()
-			out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+			defer func() { _ = in.Close() }()
+			out, err := dstRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
 			if err != nil {
 				return err
 			}
@@ -229,7 +242,7 @@ func buildCABundle(configDir, caDataPath string) string {
 	if caDataPath == "" {
 		return ""
 	}
-	gdcCA, err := os.ReadFile(caDataPath)
+	gdcCA, err := os.ReadFile(filepath.Clean(caDataPath)) // #nosec G304 -- trusted CA certificate path
 	if err != nil {
 		return caDataPath
 	}
@@ -243,8 +256,8 @@ func buildCABundle(configDir, caDataPath string) string {
 	}
 	combined = append(combined, gdcCA...)
 
-	bundlePath := filepath.Join(configDir, "ca-bundle.crt")
-	if err := os.WriteFile(bundlePath, combined, 0600); err != nil {
+	bundlePath := filepath.Clean(filepath.Join(configDir, "ca-bundle.crt"))
+	if err := os.WriteFile(bundlePath, combined, 0600); err != nil { // #nosec G304,G703 -- configDir is created by os.MkdirTemp
 		return caDataPath
 	}
 	return bundlePath
@@ -274,7 +287,7 @@ func restoreSSLCertFile(prev string, hadPrev bool) {
 // gdcloud is installed under /usr/local/bin by root).
 func (c *TestingClient) resolvePluginsDir(executable string) string {
 	if envDir := os.Getenv("GDCLOUD_PLUGINS_BASE_DIR"); envDir != "" {
-		_ = os.MkdirAll(envDir, 0755)
+		_ = os.MkdirAll(filepath.Clean(envDir), 0750) // #nosec G703 -- trusted plugins base dir from environment
 		return ""
 	}
 	if hasWritableDefaultPluginsDir(executable) {
@@ -287,7 +300,7 @@ func (c *TestingClient) resolvePluginsDir(executable string) string {
 		return ""
 	}
 	pluginsDir := filepath.Join(c.configDir, "plugins")
-	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
+	if err := os.MkdirAll(pluginsDir, 0750); err != nil {
 		return ""
 	}
 	return pluginsDir
@@ -348,7 +361,7 @@ func (c *TestingClient) Exec(args ...string) ([]byte, error) {
 
 	var result []byte
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		cmd := exec.Command(executable, args...)
+		cmd := exec.Command(executable, args...) // #nosec G204 -- intentional hermetic gdcloud CLI wrapper
 		// Override HOME and XDG_CONFIG_HOME to guarantee hermetic testing.
 		// This forces gdcloud to write its configuration to our isolated test directory
 		// instead of mutating the global ~/.config/gdcloud state. We override both
