@@ -171,14 +171,15 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 			Namespace:     gardenv1beta1constants.GardenNamespace,
 			VirtualGarden: virtualGardenConfig,
 		},
-		Seed:                 seedConfig,
-		RuntimeClusterClient: runtimeClient,
-		RuntimeClusterName:   runtimeClusterName,
-		ImagePullCredentials: pullCredentials,
-		GlobalAPIClient:      globalClient,
-		ManagementClients:    managementClients,
-		GDC:                  &pipelineCfg.GDC,
-		Gardener:             &pipelineCfg.Gardener,
+		Seed:                    seedConfig,
+		RuntimeClusterClient:    runtimeClient,
+		RuntimeClusterClientSet: buildClientsetForRuntimeCluster(runtimeClusterName),
+		RuntimeClusterName:      runtimeClusterName,
+		ImagePullCredentials:    pullCredentials,
+		GlobalAPIClient:         globalClient,
+		ManagementClients:       managementClients,
+		GDC:                     &pipelineCfg.GDC,
+		Gardener:                &pipelineCfg.Gardener,
 	}
 
 	return releaseTestConfig, nil
