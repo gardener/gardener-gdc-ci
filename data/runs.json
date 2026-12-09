@@ -1,5 +1,40 @@
 [
   {
+    "runId": "48276773191",
+    "runNumber": "224",
+    "timestamp": "2026-12-09T11:12:45Z",
+    "trigger": "schedule",
+    "releaseMode": "release",
+    "actor": "dilipkumar2k6",
+    "status": "in_progress",
+    "duration": "36s",
+    "artifactsVersion": "v0.5.11",
+    "runUrl": "https://github.com/gardener/gardener-gdc-ci/actions/runs/48276773191",
+    "publicRegistry": "europe-docker.pkg.dev/gardener-project/public",
+    "componentVersions": {
+      "extensionProviderGDC": "v0.5.11",
+      "mcmProviderGDC": "v0.5.10",
+      "cloudProviderGDC": "v0.5.8",
+      "externalDNS": "v0.56.0"
+    },
+    "components": {
+      "extensionProviderGDC": "e404fc1",
+      "mcmProviderGDC": "dd22836",
+      "externalDNS": "77aec8e",
+      "cloudProviderGDC": "d3d9765"
+    },
+    "stages": {
+      "build": "in_progress",
+      "deployGarden": "pending",
+      "deploySeed": "pending",
+      "deployShoot": "pending",
+      "testShoot": "pending",
+      "teardown": "pending",
+      "publish": "pending",
+      "ocm": "pending"
+    }
+  },
+  {
     "runId": "48035338694",
     "runNumber": "223",
     "timestamp": "2026-12-08T16:44:33Z",
