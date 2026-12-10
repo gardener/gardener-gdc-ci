@@ -54,26 +54,26 @@ gardener:
     version: v1.84.0
   csiImages:
     csiDriver:
-      repository: harbor.org.internal/library/private-cloud-staging/kvcsi-driver-gdch
-      tag: "v0.0.0-gke.45"
+      repository: harbor.org.internal/library/kvcsi/kvcsi-driver-gdch
+      tag: "v0.0.0-gke.48"
     csiProvisioner:
-      repository: harbor.org.internal/library/private-cloud-staging/csi-provisioner
-      tag: "v6.0.1-gdcag.9"
+      repository: harbor.org.internal/library/kvcsi/csi-provisioner
+      tag: "v6.0.1-gdcag.14"
     csiAttacher:
-      repository: harbor.org.internal/library/private-cloud-staging/csi-attacher
-      tag: "v4.8.1-gdcag.8"
+      repository: harbor.org.internal/library/kvcsi/csi-attacher
+      tag: "v4.8.1-gke.45"
     csiLivenessProbe:
-      repository: harbor.org.internal/library/private-cloud-staging/livenessprobe
-      tag: "v2.9.0-gke.1"
+      repository: harbor.org.internal/library/kvcsi/livenessprobe
+      tag: "v2.20.0-gke.2"
     csiNodeDriverRegistrar:
-      repository: harbor.org.internal/library/private-cloud-staging/csi-node-driver-registrar
-      tag: "v2.13.0-gke.21"
+      repository: harbor.org.internal/library/kvcsi/csi-node-driver-registrar
+      tag: "v2.13.0-gke.82"
     csiSnapshotter:
-      repository: harbor.org.internal/library/private-cloud-staging/csi-snapshotter
-      tag: "v8.2.1-gdcag.10"
+      repository: harbor.org.internal/library/kvcsi/csi-snapshotter
+      tag: "v8.2.1-gdcag.15"
     csiSnapshotController:
-      repository: harbor.org.internal/library/anthos-baremetal-release/snapshot-controller
-      tag: "v8.5.0-gke.30"
+      repository: harbor.org.internal/library/kvcsi/snapshot-controller
+      tag: "v8.7.0-gke.3"
     csiResizer:
-      repository: harbor.org.internal/library/private-cloud-staging/csi-resizer
-      tag: "v1.13.2-gdcag.7"
+      repository: harbor.org.internal/library/kvcsi/csi-resizer
+      tag: "v1.13.2-gke.72"
