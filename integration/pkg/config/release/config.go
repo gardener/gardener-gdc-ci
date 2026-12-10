@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	gardenv1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
@@ -187,7 +188,7 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 // loadPipelineConfig reads a YAML file from the given path and unmarshals it
 // into a pipelineConfig struct.
 func loadPipelineConfig(releaseConfigurationFilePath string) (*pipelineConfig, error) {
-	yamlFile, err := os.ReadFile(releaseConfigurationFilePath)
+	yamlFile, err := os.ReadFile(filepath.Clean(releaseConfigurationFilePath)) // #nosec G304 -- trusted pipeline configuration path
 	if err != nil {
 		return nil, fmt.Errorf("failed to read YAML file at %s: %w", releaseConfigurationFilePath, err)
 	}
