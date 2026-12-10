@@ -90,6 +90,7 @@ unittests:
 	@go test -race -timeout=1m -run '^TestPrepareGardenletHelmValues$$' ./integration/release/seed
 	@python3 ./scripts/ci_common_test.py
 	@python3 ./scripts/release/update_dashboard_test.py
+	@python3 ./scripts/release/helpers/github_release_test.py
 	@python3 ./scripts/release/helpers/generate_release_notes_test.py
 	@python3 ./scripts/release/helpers/generate_component_descriptor_fragments_test.py
 
