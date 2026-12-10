@@ -38,6 +38,35 @@ class GenerateComponentDescriptorFragmentsTest(unittest.TestCase):
             self.assertIn({"name": "imagevector.gardener.cloud/source-repository",
                            "value": "github.com/GoogleCloudPlatform/cloud-provider-gdc"}, resource["labels"])
 
+    def test_imagevector_handles_digest_pinned_image_references(self):
+        generate = runpy.run_path(str(SCRIPT))["imagevector_resources"]
+        digest = "sha256:" + "9" * 64
+        for image_ref, expected_repo in (
+            (f"certified.example/ccm:v1.2.3@{digest}", "certified.example/ccm"),
+            (f"certified.example/ccm@{digest}", "certified.example/ccm"),
+            (f"certified.example:5000/org/ccm:v1.2.3@{digest}", "certified.example:5000/org/ccm"),
+            (f"certified.example:5000/org/ccm@{digest}", "certified.example:5000/org/ccm"),
+        ):
+            with self.subTest(image_ref=image_ref):
+                manifest = {
+                    "images": [{"component": "cloud-controller-manager-gdch",
+                                "version": "v1.2.3", "image": image_ref}],
+                    "sources": [{"name": "cloud-provider-gdc",
+                                 "repository": "https://github.com/GoogleCloudPlatform/cloud-provider-gdc.git"}],
+                }
+                resources = list(generate(manifest, {"images": [
+                    {"name": "cloud-controller-manager",
+                     "repository": "upstream.example/ccm",
+                     "sourceRepository": "github.com/GoogleCloudPlatform/cloud-provider-gdc",
+                     "tag": f"v1.2.3@{digest}"},
+                ]}))
+                self.assertEqual(len(resources), 1)
+                self.assertEqual(resources[0]["access"]["imageReference"], image_ref)
+                self.assertIn(
+                    {"name": "imagevector.gardener.cloud/repository", "value": expected_repo},
+                    resources[0]["labels"],
+                )
+
     def test_scan_failures_and_findings_abort_release(self):
         publish_script = SCRIPT.parent.parent / "8-publish_release_artifacts.sh"
         scan_function = publish_script.read_text().split("run_gosec_sast_scan() {", 1)[1].split(

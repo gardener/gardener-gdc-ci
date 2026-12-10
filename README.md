@@ -85,6 +85,7 @@ Artifact versions are derived from the root `VERSION` file in each component rep
 - **`release` Mode (Official Release):**
   - Strips `-dev` from `VERSION` (for example, `v0.5.3`, and `0.5.3` for Helm charts) for GDC repositories that have code changes since their last published release tag.
   - Publishes to **`europe-docker.pkg.dev/gardener-project/releases/gardener/gardener-gdc-ci`**, creates the corresponding Git release tag and GitHub Release on changed GDC repositories, and bumps their `VERSION` file according to `next_version`.
+  - Pins the images in the extension's `imagevector/images.yaml` by SHA256 digest (`<tag>@sha256:<digest>`): `cloud-controller-manager` and `machine-controller-manager-provider-gdch` to the images this run published, and the CSI images to the tags and digests that ran in the tested Shoot. For CSI images only the tag is written; their repositories stay as listed in `imagevector/images.yaml`.
 
 ### Published Container Images & Helm Charts
 

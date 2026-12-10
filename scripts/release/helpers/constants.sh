@@ -17,6 +17,8 @@ export BASE_SNAPSHOT_CONFIG_FILE="${BASE_SNAPSHOT_CONFIG_FILE:-${REPO_ROOT}/snap
 export RELEASE_METADATA_FILE="${RELEASE_METADATA_FILE:-${RELEASE_WORK_DIR}/release-metadata.yaml}"
 export UPDATED_PIPELINE_CONFIG_FILE="${UPDATED_PIPELINE_CONFIG_FILE:-${RELEASE_WORK_DIR}/updated-pipeline-configuration.yaml}"
 export CERTIFIED_RELEASE_MANIFEST="${CERTIFIED_RELEASE_MANIFEST:-${RELEASE_ARTIFACTS_DIR}/certified-release-manifest.json}"
+# Digests of the CSI images that ran in the tested Shoot (written by Stage 6, read by Stage 8).
+export CSI_IMAGE_DIGESTS_FILE="${CSI_IMAGE_DIGESTS_FILE:-${RELEASE_ARTIFACTS_DIR}/csi-image-digests.json}"
 
 # Registries:
 # 1. GHCR_REGISTRY stores the initial candidate artifacts built by the pipeline (GDC Staging pulls directly from GHCR).

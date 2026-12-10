@@ -94,6 +94,16 @@ def chart_resource(chart_ref: str) -> Dict[str, Any]:
     }
 
 
+def image_repository(image_ref: str) -> str:
+    """Extracts the OCI repository path from a tagged and/or digest-pinned image reference."""
+    without_digest = image_ref.split("@", 1)[0]
+    last_slash = without_digest.rfind("/")
+    last_colon = without_digest.rfind(":")
+    if last_colon > last_slash:
+        return without_digest[:last_colon]
+    return without_digest
+
+
 def imagevector_resources(manifest: Dict[str, Any], vector: Dict[str, Any]):
     certified_images = {
         image["component"]: image for image in manifest["images"]
@@ -123,7 +133,7 @@ def imagevector_resources(manifest: Dict[str, Any], vector: Dict[str, Any]):
         }
         for suffix, value in (
             ("name", entry["name"]),
-            ("repository", resource["access"]["imageReference"].rsplit(":", 1)[0]),
+            ("repository", image_repository(resource["access"]["imageReference"])),
             ("source-repository", entry.get("sourceRepository")),
             ("target-version", entry.get("targetVersion")),
         ):

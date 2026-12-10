@@ -380,11 +380,30 @@ def parse_kv_pair(raw: str) -> Tuple[str, str]:
     return k.strip(), v.strip()
 
 
+_IMAGE_TAG_TOKEN = r"\s*(?:sha256:[0-9a-fA-F]+|[^:@\s]*(?:@sha256:[0-9a-fA-F]+)?)\s*"
+IMAGE_UPDATE_RE = re.compile(
+    rf"^(?P<name>[^:]+):(?P<old>{_IMAGE_TAG_TOKEN}):(?P<new>{_IMAGE_TAG_TOKEN})$"
+)
+
+
+def strip_image_digest(tag: str) -> str:
+    """Strips an optional `@sha256:<hex>` digest suffix from an image tag."""
+    tag = tag.strip()
+    if "@sha256:" in tag:
+        return tag.split("@sha256:", 1)[0].strip()
+    return tag
+
+
 def parse_image_update(raw: str) -> Tuple[str, str, str]:
-    parts = raw.split(":")
-    if len(parts) != 3:
+    match = IMAGE_UPDATE_RE.match(raw.strip())
+    if not match:
         raise ValueError(f"Expected IMAGE_NAME:OLD_TAG:NEW_TAG format, got: {raw}")
-    return parts[0].strip(), parts[1].strip(), parts[2].strip()
+    name = match.group("name").strip()
+    if not name:
+        raise ValueError(f"Expected IMAGE_NAME:OLD_TAG:NEW_TAG format, got: {raw}")
+    old_tag = strip_image_digest(match.group("old"))
+    new_tag = strip_image_digest(match.group("new"))
+    return name, old_tag, new_tag
 
 
 def main() -> int:

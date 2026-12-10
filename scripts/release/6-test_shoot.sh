@@ -16,6 +16,8 @@ source "${REPO_ROOT}/scripts/ci-common.sh"
 echo "=== Stage 6: Run Shoot Functional & CNCF Conformance Test Suites ==="
 
 GARDENER_ARTIFACTS_VERSION="$(yq -r '.gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
+RELEASE_MODE="${RELEASE_MODE:-$(yq -r '.releaseMode // "snapshot"' "${RELEASE_METADATA_FILE}")}"
+EXT_NEEDS_RELEASE="$(yq -r '.components.gardenerExtensionProviderGDC.needsRelease != false' "${RELEASE_METADATA_FILE}")"
 SKIP_CONFORMANCE="${SKIP_CONFORMANCE:-false}"
 
 # Ensure Sonobuoy CLI is installed for conformance testing
@@ -79,6 +81,24 @@ if [[ "${#FAILED_SUITES[@]}" -gt 0 ]]; then
   echo "::error::Failed Shoot E2E suites: ${FAILED_SUITES[*]}"
   capture_snapshot "6-test-shoot"
   exit 1
+fi
+
+# Record which CSI image digests ran in the Shoot that just passed, so that a release
+# pins exactly these images in the extension's imagevector/images.yaml (Stage 8).
+echo "--- Recording the digests of the tested CSI images ---"
+rm -f "${CSI_IMAGE_DIGESTS_FILE}"
+if ! go test -v -timeout=15m "${REPO_ROOT}/integration/release/csiimages" \
+  -args \
+  --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
+  --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
+  --csi-image-digests-file="${CSI_IMAGE_DIGESTS_FILE}"; then
+  rm -f "${CSI_IMAGE_DIGESTS_FILE}"
+  if [[ "${RELEASE_MODE}" == "release" && "${EXT_NEEDS_RELEASE}" == "true" ]]; then
+    echo "::error::Could not record the digests of the tested CSI images; the extension release cannot pin them."
+    capture_snapshot "6-test-shoot"
+    exit 1
+  fi
+  echo "::warning::Could not record the digests of the tested CSI images; an extension release would fail here."
 fi
 
 echo "All Shoot functional and conformance test suites passed!"
