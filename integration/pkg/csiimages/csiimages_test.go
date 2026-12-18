@@ -268,6 +268,200 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// describedPod returns a pod on a node. A container whose name starts with "init-" is
+// an init container.
+func describedPod(namespace, name, node string, phase corev1.PodPhase, containers []corev1.Container, statuses ...corev1.ContainerStatus) corev1.Pod {
+	p := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec:       corev1.PodSpec{NodeName: node},
+		Status:     corev1.PodStatus{Phase: phase},
+	}
+	for _, c := range containers {
+		if strings.HasPrefix(c.Name, "init-") {
+			p.Spec.InitContainers = append(p.Spec.InitContainers, c)
+		} else {
+			p.Spec.Containers = append(p.Spec.Containers, c)
+		}
+	}
+	for _, status := range statuses {
+		if strings.HasPrefix(status.Name, "init-") {
+			p.Status.InitContainerStatuses = append(p.Status.InitContainerStatuses, status)
+		} else {
+			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, status)
+		}
+	}
+	return p
+}
+
+func container(name, image string) corev1.Container {
+	return corev1.Container{Name: name, Image: image}
+}
+
+func runningStatus(name, image, imageID string, restarts int32) corev1.ContainerStatus {
+	return corev1.ContainerStatus{
+		Name: name, Image: image, ImageID: imageID, RestartCount: restarts,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}
+}
+
+func waitingStatus(name, image, reason string) corev1.ContainerStatus {
+	return corev1.ContainerStatus{
+		Name: name, Image: image,
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: "must not be printed"}},
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	const (
+		seedNamespace = "shoot--garden--test"
+		attacher      = registry + "/csi-attacher"
+		attacherTag   = attacher + ":v4.8.1-gdcag.8"
+		resizer       = registry + "/csi-resizer"
+		resizerTag    = resizer + ":v1.13.2-gdcag.7"
+		otherAttacher = "gcr.io/anthos-baremetal-release/csi-attacher"
+	)
+	expected := mustExpected(t, csiConfig())
+
+	// One pod per case; the names sort in this order.
+	exact := describedPod(seedNamespace, "csi-a-exact", "node-a", corev1.PodRunning,
+		[]corev1.Container{container("csi-attacher", attacherTag)},
+		runningStatus("csi-attacher", attacherTag, attacher+"@"+digestA, 0))
+	exactLine := seedNamespace + "/csi-a-exact phase=Running node=node-a container=csi-attacher" +
+		" image=" + attacherTag + " statusImage=" + attacherTag + " imageID=" + attacher + "@" + digestA +
+		" state=running restarts=0"
+
+	withDigest := describedPod(seedNamespace, "csi-b-digest", "node-a", corev1.PodRunning,
+		[]corev1.Container{container("csi-attacher", attacherTag+"@"+digestA)},
+		runningStatus("csi-attacher", attacherTag+"@"+digestA, attacher+"@"+digestA, 2))
+	withDigestLine := seedNamespace + "/csi-b-digest phase=Running node=node-a container=csi-attacher" +
+		" image=" + attacherTag + "@" + digestA + " statusImage=" + attacherTag + "@" + digestA +
+		" imageID=" + attacher + "@" + digestA + " state=running restarts=2"
+
+	notStarted := describedPod(seedNamespace, "csi-c-waiting", "node-b", corev1.PodPending,
+		[]corev1.Container{container("csi-resizer", resizerTag)},
+		waitingStatus("csi-resizer", resizerTag, "ImagePullBackOff"))
+	notStartedLine := seedNamespace + "/csi-c-waiting phase=Pending node=node-b container=csi-resizer" +
+		" image=" + resizerTag + " statusImage=" + resizerTag + " imageID=<none> state=waiting(ImagePullBackOff) restarts=0"
+
+	otherPath := describedPod(metav1.NamespaceSystem, "csi-d-other-path", "node-c", corev1.PodRunning,
+		[]corev1.Container{container("attacher", otherAttacher+":v4.8.1-gke.45")},
+		runningStatus("attacher", otherAttacher+":v4.8.1-gke.45", otherAttacher+"@"+digestB, 0))
+	otherPathLine := "kube-system/csi-d-other-path phase=Running node=node-c container=attacher" +
+		" image=" + otherAttacher + ":v4.8.1-gke.45 statusImage=" + otherAttacher + ":v4.8.1-gke.45" +
+		" imageID=" + otherAttacher + "@" + digestB + " state=running restarts=0"
+
+	// A pod that is not scheduled yet: no node, no phase, no container statuses. Its
+	// other containers are described too, the init container first.
+	unscheduled := describedPod(metav1.NamespaceSystem, "csi-e-unscheduled", "", "",
+		[]corev1.Container{
+			container("sidecar", "registry.k8s.io/pause:3.10"),
+			container("csi-resizer", resizerTag),
+			container("init-permissions", "registry.k8s.io/busybox:1.37"),
+		})
+	unscheduledLines := "kube-system/csi-e-unscheduled phase=<none> node=<none> init-container=init-permissions" +
+		" image=registry.k8s.io/busybox:1.37 statusImage=<none> imageID=<none> state=<none> restarts=<none>\n" +
+		"kube-system/csi-e-unscheduled phase=<none> node=<none> container=csi-resizer" +
+		" image=" + resizerTag + " statusImage=<none> imageID=<none> state=<none> restarts=<none>\n" +
+		"kube-system/csi-e-unscheduled phase=<none> node=<none> container=sidecar" +
+		" image=registry.k8s.io/pause:3.10 statusImage=<none> imageID=<none> state=<none> restarts=<none>"
+
+	unrelated := describedPod(seedNamespace, "kube-apiserver-0", "node-a", corev1.PodRunning,
+		[]corev1.Container{container("kube-apiserver", "registry.k8s.io/kube-apiserver:v1.35.0")},
+		runningStatus("kube-apiserver", "registry.k8s.io/kube-apiserver:v1.35.0", "registry.k8s.io/kube-apiserver@"+digestB, 0))
+
+	for name, tc := range map[string]struct {
+		pod  corev1.Pod
+		want string
+	}{
+		"a container with the exact image and an image ID":      {exact, exactLine},
+		"a spec image that carries a digest":                    {withDigest, withDigestLine},
+		"why a container without an image ID waits":             {notStarted, notStartedLine},
+		"the same image under another repository path":          {otherPath, otherPathLine},
+		"the other containers of a pod and a pod without state": {unscheduled, unscheduledLines},
+	} {
+		t.Run("shows "+name, func(t *testing.T) {
+			if got := Describe(expected, []corev1.Pod{unrelated, tc.pod}); got != tc.want {
+				t.Errorf("Describe() =\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("shows a terminated container whose image ID alone names a CSI image", func(t *testing.T) {
+		p := describedPod(seedNamespace, "retagged", "node-a", corev1.PodFailed,
+			[]corev1.Container{container("main", "localhost:5000/mirror:latest")},
+			corev1.ContainerStatus{
+				Name: "main", Image: "localhost:5000/mirror:latest", ImageID: "docker-pullable://" + resizer + "@" + digestA, RestartCount: 7,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", Message: "must not be printed"}},
+			})
+		want := seedNamespace + "/retagged phase=Failed node=node-a container=main image=localhost:5000/mirror:latest" +
+			" statusImage=localhost:5000/mirror:latest imageID=docker-pullable://" + resizer + "@" + digestA +
+			" state=terminated(OOMKilled) restarts=7"
+		if got := Describe(expected, []corev1.Pod{p}); got != want {
+			t.Errorf("Describe() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("counts the pods per namespace when no container is relevant", func(t *testing.T) {
+		const none = "no container refers to the repository of an expected CSI image; pods per namespace: "
+		other := unrelated
+		other.Name = "kube-scheduler-0"
+		// A local image ID and a registry with a port name no CSI repository.
+		local := describedPod(metav1.NamespaceSystem, "local", "node-a", corev1.PodRunning,
+			[]corev1.Container{container("main", "localhost:5000/csi-attacher-proxy:csi-attacher")},
+			runningStatus("main", "sha256:1234", digestA, 0))
+		for name, tc := range map[string]struct {
+			pods       []corev1.Pod
+			namespaces []string
+			want       string
+		}{
+			"the namespaces of the pods":       {[]corev1.Pod{unrelated, local, other}, nil, "kube-system=1, shoot--garden--test=2"},
+			"a listed namespace without pods":  {[]corev1.Pod{local}, []string{seedNamespace, metav1.NamespaceSystem}, "kube-system=1, shoot--garden--test=0"},
+			"no pods in the listed namespaces": {nil, []string{seedNamespace, metav1.NamespaceSystem}, "kube-system=0, shoot--garden--test=0"},
+			"no pods at all":                   {nil, nil, "<none>"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				if got := Describe(expected, tc.pods, tc.namespaces...); got != none+tc.want {
+					t.Errorf("Describe() = %q, want %q", got, none+tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("is sorted and does not depend on the order of the pods", func(t *testing.T) {
+		want := strings.Join([]string{otherPathLine, unscheduledLines, exactLine, withDigestLine, notStartedLine}, "\n")
+		pods := []corev1.Pod{exact, withDigest, notStarted, otherPath, unscheduled, unrelated}
+		reversed := make([]corev1.Pod, 0, len(pods))
+		for i := len(pods) - 1; i >= 0; i-- {
+			reversed = append(reversed, pods[i])
+		}
+		for _, order := range [][]corev1.Pod{pods, reversed} {
+			for rotation := range order {
+				rotated := append(append([]corev1.Pod{}, order[rotation:]...), order[:rotation]...)
+				if got := Describe(expected, rotated, seedNamespace, metav1.NamespaceSystem); got != want {
+					t.Fatalf("Describe() =\n%s\nwant\n%s", got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("prints nothing but the described fields", func(t *testing.T) {
+		const secret = "must-not-be-printed"
+		p := exact.DeepCopy()
+		p.Annotations = map[string]string{"note": secret}
+		p.Labels = map[string]string{"label": secret}
+		p.Spec.ServiceAccountName = secret
+		p.Spec.Containers[0].Command = []string{secret}
+		p.Spec.Containers[0].Args = []string{"--token=" + secret}
+		p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "TOKEN", Value: secret}}
+		p.Status.Message = secret
+		p.Status.ContainerStatuses[0].ContainerID = "containerd://" + secret
+		p.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "Error", Message: secret}
+		if got := Describe(expected, []corev1.Pod{*p}); got != exactLine {
+			t.Errorf("Describe() =\n%s\nwant\n%s", got, exactLine)
+		}
+	})
+}
+
 func TestWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "csi-image-digests.json")
 	images := []Image{{Name: "csi-driver", Repository: registry + "/kvcsi-driver-gdch", Tag: "v0.0.0-gke.45", Digest: digestA}}

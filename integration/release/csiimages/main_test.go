@@ -89,6 +89,9 @@ func TestRecordCSIImageDigests(t *testing.T) {
 	var (
 		resolved []csiimages.Image
 		lastErr  error
+		// lastDescription describes the CSI containers that could not be resolved, as
+		// it was last logged.
+		lastDescription string
 	)
 	err = wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool, error) {
 		var pods []corev1.Pod
@@ -108,12 +111,22 @@ func TestRecordCSIImageDigests(t *testing.T) {
 		}
 		if resolved, lastErr = csiimages.Resolve(expected, pods); lastErr != nil {
 			t.Logf("%v. Retrying...", lastErr)
+			// Log what the containers look like the first time and whenever it changes.
+			if description := csiimages.Describe(expected, pods, controlPlaneNamespace, metav1.NamespaceSystem); description != lastDescription {
+				lastDescription = description
+				t.Logf("The CSI containers in namespace %s of the Seed and in namespace %s of the Shoot:\n%s",
+					controlPlaneNamespace, metav1.NamespaceSystem, description)
+			}
 			return false, nil
 		}
 		return true, nil
 	})
 	if err != nil {
-		t.Fatalf("Timeout waiting for the tested CSI images: %v", lastErr)
+		if lastDescription == "" {
+			// The pods could never be listed.
+			t.Fatalf("Timeout waiting for the tested CSI images: %v", lastErr)
+		}
+		t.Fatalf("Timeout waiting for the tested CSI images: %v\nThe CSI containers as last seen:\n%s", lastErr, lastDescription)
 	}
 
 	for _, image := range resolved {
