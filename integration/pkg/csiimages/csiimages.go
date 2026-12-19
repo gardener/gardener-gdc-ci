@@ -159,6 +159,121 @@ func Resolve(expected []Image, pods []corev1.Pod) ([]Image, error) {
 	return resolved, nil
 }
 
+// Describe returns what the given pods report about the containers of the expected
+// images, one line per container, sorted by namespace, pod and container. It explains
+// a failed Resolve: a container may carry another image reference than the configured
+// one, or may not have started yet.
+//
+// A container is described if its image, its status image or its image ID names the
+// repository of an expected image or the same image name under another registry path,
+// or if it shares a pod with such a container. A line holds the namespace, name, phase
+// and node of the pod and the name, image, status image, image ID, state and restart
+// count of the container, and nothing else of the pod.
+//
+// If no container is described, the result says so and counts the pods of every
+// namespace. The namespaces that were listed can be given, so that a namespace without
+// pods is counted too. The result is never empty.
+func Describe(expected []Image, pods []corev1.Pod, namespaces ...string) string {
+	imageNames := make(map[string]bool, len(expected))
+	for _, image := range expected {
+		if name := imageName(image.Repository); name != "" {
+			imageNames[name] = true
+		}
+	}
+
+	podCount := make(map[string]int, len(namespaces))
+	for _, namespace := range namespaces {
+		podCount[namespace] = 0
+	}
+	var described []containerDescription
+	for i := range pods {
+		podCount[pods[i].Namespace]++
+		if containers, relevant := describePod(&pods[i], imageNames); relevant {
+			described = append(described, containers...)
+		}
+	}
+
+	if len(described) == 0 {
+		counted := make([]string, 0, len(podCount))
+		for namespace, count := range podCount {
+			counted = append(counted, fmt.Sprintf("%s=%d", namespace, count))
+		}
+		sort.Strings(counted)
+		return "no container refers to the repository of an expected CSI image; pods per namespace: " +
+			orNone(strings.Join(counted, ", "))
+	}
+
+	sort.Slice(described, func(i, j int) bool {
+		a, b := described[i], described[j]
+		switch {
+		case a.namespace != b.namespace:
+			return a.namespace < b.namespace
+		case a.pod != b.pod:
+			return a.pod < b.pod
+		case a.initContainer != b.initContainer:
+			return a.initContainer
+		case a.name != b.name:
+			return a.name < b.name
+		}
+		return a.line < b.line
+	})
+	lines := make([]string, 0, len(described))
+	for _, container := range described {
+		lines = append(lines, container.line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// containerDescription is the line that Describe prints for a container, with the
+// keys the lines are sorted by.
+type containerDescription struct {
+	namespace, pod, name string
+	initContainer        bool
+	line                 string
+}
+
+// describePod describes the containers of a pod. The pod is relevant if one of its
+// containers refers to a repository that ends in one of the given image names.
+func describePod(pod *corev1.Pod, imageNames map[string]bool) (containers []containerDescription, relevant bool) {
+	statuses := make(map[string]*corev1.ContainerStatus)
+	for i := range pod.Status.InitContainerStatuses {
+		statuses[pod.Status.InitContainerStatuses[i].Name] = &pod.Status.InitContainerStatuses[i]
+	}
+	for i := range pod.Status.ContainerStatuses {
+		statuses[pod.Status.ContainerStatuses[i].Name] = &pod.Status.ContainerStatuses[i]
+	}
+
+	describe := func(specs []corev1.Container, initContainer bool) {
+		kind := "container"
+		if initContainer {
+			kind = "init-container"
+		}
+		for _, spec := range specs {
+			var statusImage, imageID, state, restarts string
+			if status := statuses[spec.Name]; status != nil {
+				statusImage, imageID = status.Image, status.ImageID
+				state = containerState(status.State)
+				restarts = fmt.Sprint(status.RestartCount)
+			}
+			for _, ref := range []string{spec.Image, statusImage, imageID} {
+				relevant = relevant || imageNames[imageName(repositoryOf(ref))]
+			}
+			containers = append(containers, containerDescription{
+				namespace:     pod.Namespace,
+				pod:           pod.Name,
+				name:          spec.Name,
+				initContainer: initContainer,
+				line: fmt.Sprintf("%s/%s phase=%s node=%s %s=%s image=%s statusImage=%s imageID=%s state=%s restarts=%s",
+					pod.Namespace, pod.Name, orNone(string(pod.Status.Phase)), orNone(pod.Spec.NodeName), kind, spec.Name,
+					orNone(spec.Image), orNone(statusImage), orNone(imageID), orNone(state), orNone(restarts)),
+			})
+		}
+	}
+	describe(pod.Spec.InitContainers, true)
+	describe(pod.Spec.Containers, false)
+	return containers, relevant
+}
+
 // Write writes the images to the CSI image digests file.
 func Write(path string, images []Image) error {
 	data, err := json.MarshalIndent(Report{Images: images}, "", "  ")
@@ -180,6 +295,57 @@ func matchImage(expected []Image, containerImage string) (Image, bool) {
 		}
 	}
 	return Image{}, false
+}
+
+// repositoryOf returns the repository of an image reference or of an image ID: the
+// reference without a "<runtime>://" prefix, without a digest and without a tag. The
+// ID of a local image ("sha256:<hex>") names no repository.
+func repositoryOf(ref string) string {
+	if _, rest, found := strings.Cut(ref, "://"); found {
+		ref = rest
+	}
+	ref, _, _ = strings.Cut(ref, "@")
+	if strings.HasPrefix(ref, "sha256:") {
+		return ""
+	}
+	// A colon before the last slash is the port of the registry, not a tag.
+	if colon := strings.LastIndex(ref, ":"); colon > strings.LastIndex(ref, "/") {
+		ref = ref[:colon]
+	}
+	return ref
+}
+
+// imageName returns the last path segment of a repository.
+func imageName(repository string) string {
+	return repository[strings.LastIndex(repository, "/")+1:]
+}
+
+// containerState returns the state of a container with the reason it waits or
+// terminated for, and nothing if the container reports no state.
+func containerState(state corev1.ContainerState) string {
+	withReason := func(name, reason string) string {
+		if reason == "" {
+			return name
+		}
+		return name + "(" + reason + ")"
+	}
+	switch {
+	case state.Running != nil:
+		return "running"
+	case state.Waiting != nil:
+		return withReason("waiting", state.Waiting.Reason)
+	case state.Terminated != nil:
+		return withReason("terminated", state.Terminated.Reason)
+	}
+	return ""
+}
+
+// orNone returns the value, or a placeholder for an empty one.
+func orNone(value string) string {
+	if value == "" {
+		return "<none>"
+	}
+	return value
 }
 
 // splitImageID returns the repository and the digest of a container status image ID
