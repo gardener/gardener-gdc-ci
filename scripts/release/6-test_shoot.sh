@@ -16,9 +16,29 @@ source "${REPO_ROOT}/scripts/ci-common.sh"
 echo "=== Stage 6: Run Shoot Functional & CNCF Conformance Test Suites ==="
 
 GARDENER_ARTIFACTS_VERSION="$(yq -r '.gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
+MCM_PROVIDER_GDC_ARTIFACTS_VERSION="$(yq -r '.mcmProviderGDCArtifactsVersion // .gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
+CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION="$(yq -r '.cloudProviderGDCArtifactsVersion // .gardenerArtifactsVersion' "${RELEASE_METADATA_FILE}")"
 RELEASE_MODE="${RELEASE_MODE:-$(yq -r '.releaseMode // "snapshot"' "${RELEASE_METADATA_FILE}")}"
 EXT_NEEDS_RELEASE="$(yq -r '.components.gardenerExtensionProviderGDC.needsRelease != false' "${RELEASE_METADATA_FILE}")"
 SKIP_CONFORMANCE="${SKIP_CONFORMANCE:-false}"
+
+verify_candidate_images() {
+  local phase="$1"
+  echo "--- Verifying running candidate component images (${phase}) ---"
+  if ! go test -v -timeout=10m "${REPO_ROOT}/integration/release/candidateimages" \
+    -args \
+    --release-configuration-file-path="${UPDATED_PIPELINE_CONFIG_FILE}" \
+    --gardener-artifacts-version="${GARDENER_ARTIFACTS_VERSION}" \
+    --mcm-artifacts-version="${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" \
+    --ccm-artifacts-version="${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}"; then
+    echo "::error::Candidate component image verification (${phase}) failed."
+    capture_snapshot "6-test-shoot"
+    exit 1
+  fi
+}
+
+# Verify candidate component images before running Shoot suites (fail fast on stale builds).
+verify_candidate_images "pre-test"
 
 # Ensure Sonobuoy CLI is installed for conformance testing
 if [[ "${SKIP_CONFORMANCE}" != "true" ]]; then
@@ -82,6 +102,9 @@ if [[ "${#FAILED_SUITES[@]}" -gt 0 ]]; then
   capture_snapshot "6-test-shoot"
   exit 1
 fi
+
+# Re-verify candidate component images after Shoot suites to catch any mid-run operator/GRM drift.
+verify_candidate_images "post-test"
 
 # Record which CSI image digests ran in the Shoot that just passed, so that a release
 # pins exactly these images in the extension's imagevector/images.yaml (Stage 8).

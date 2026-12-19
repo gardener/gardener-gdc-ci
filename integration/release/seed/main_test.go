@@ -54,12 +54,11 @@ import (
 
 var (
 	gardenerArtifactsVersion     string
-	mcmArtifactsVersion          string
-	ccmArtifactsVersion          string
 	releaseConfigurationFilePath = flag.String("release-configuration-file-path", "", "the path to the release configuration file")
 )
 
 const (
+	extensionProviderName               = "provider-gdch"
 	waitForSeedCreationTimeout          = 45 * time.Minute
 	seedPrometheusPVCBindTimeout        = 2 * time.Minute
 	seedPrometheusPVCPollInterval       = 2 * time.Second
@@ -115,16 +114,8 @@ type secretDef struct {
 	data        map[string][]byte
 }
 
-type image struct {
-	Name       string `yaml:"name"`
-	Repository string `yaml:"repository"`
-	Tag        string `yaml:"tag"`
-}
-
 func init() {
 	flag.StringVar(&gardenerArtifactsVersion, "gardener-artifacts-version", "", "The version string for Gardener artifacts")
-	flag.StringVar(&mcmArtifactsVersion, "mcm-artifacts-version", "", "The version string for machine-controller-manager-provider-gdc artifacts")
-	flag.StringVar(&ccmArtifactsVersion, "ccm-artifacts-version", "", "The version string for cloud-provider-gdc artifacts")
 }
 
 // TestCreateSeedCluster is an integration test that orchestrates the creation and readiness
@@ -166,8 +157,20 @@ func TestCreateSeedCluster(t *testing.T) {
 	if releaseConfigData.GDC == nil {
 		t.Fatalf("gdc configuration in releaseConfig is nil")
 	}
-	if err := deployExtensionProvider(ctx, gardenClient, releaseConfig.CandidateRegistryURL(), releaseConfigData.Gardener); err != nil {
-		t.Fatalf("failed to deploy gdch extension provider: %v", err)
+
+	// provider-gdch ControllerDeployment and ControllerRegistration on the Virtual Garden are owned
+	// solely by gardener-operator via ManagedResource/extension-registration-provider-gdch (reconciled
+	// by virtual-garden-gardener-resource-manager). Directly mutating them here would cause split-brain
+	// drift with gardener-operator; instead wait for the operator to sync ControllerDeployment/provider-gdch
+	// to the candidate Helm chart reference.
+	expectedChartRef := fmt.Sprintf("%s/%s:%s",
+		releaseConfig.CandidateRegistryURL(),
+		releaseConfig.ExtensionProviderGdchHelmChartName,
+		strings.TrimPrefix(gardenerArtifactsVersion, "v"),
+	)
+	t.Logf("Waiting for ControllerDeployment/%s on virtual garden to reference %s", extensionProviderName, expectedChartRef)
+	if err := gardener.WaitForControllerDeploymentHelmChart(ctx, gardenClient, extensionProviderName, expectedChartRef, 5*time.Second, 3*time.Minute); err != nil {
+		t.Fatalf("ControllerDeployment/%s did not sync to %s on virtual garden: %v", extensionProviderName, expectedChartRef, err)
 	}
 
 	t.Log("Deploying Gardenlet")
@@ -212,19 +215,6 @@ func recordSeedBucketNameOnHostShoot(ctx context.Context, gardenClient client.Cl
 	}
 	hostShoot.Annotations[releaseConfig.SeedBucketNameAnnotation] = string(seed.UID)
 	return remoteShoot.VirtualGarden.Client.Patch(ctx, hostShoot, patch)
-}
-
-// deployExtensionProvider creates a new GDCH extension provider configuration and deploys it
-// to the Garden cluster.
-func deployExtensionProvider(ctx context.Context, gardenClient client.WithWatch, harborInstanceURL string, gardenerConfig *config.GardenerConfig) error {
-	extensionConfig, err := newGdchExtensionProviderConfig(harborInstanceURL, gardenerConfig)
-	if err != nil {
-		return fmt.Errorf("failed to create gdch extension config: %w", err)
-	}
-	if err := gardener.DeployExtension(ctx, gardenClient, extensionConfig); err != nil {
-		return fmt.Errorf("failed to deploy gdch extension: %w", err)
-	}
-	return nil
 }
 
 // validateFlags checks if all required command-line flags are set, terminating the test
@@ -412,110 +402,6 @@ func getDualzoneBucketConfig(dualZoneBucketLocation string) (string, string) {
           dualZoneBucketLocation: %s`, dualZoneBucketLocation), "gdch-backup-cred-dualzone"
 	}
 	return "", "gdch-backup-cred"
-}
-
-type imageOverwriteOptions struct {
-	HarborInstanceURL string
-	GardenerConfig    *config.GardenerConfig
-}
-
-// newGdchExtensionProviderConfig creates an ExtensionConfig for the GDCH extension provider,
-// including image overwrites based on the provided Harbor instance URL and Gardener configuration.
-func newGdchExtensionProviderConfig(harborInstanceURL string, gardenerConfig *config.GardenerConfig) (*gardener.ExtensionConfig, error) {
-	imageOverwrite, err := extensionProviderImageOverwrite(imageOverwriteOptions{
-		HarborInstanceURL: harborInstanceURL,
-		GardenerConfig:    gardenerConfig,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate image overwrite: %w", err)
-	}
-	extensionProviderChartVersion := strings.TrimPrefix(gardenerArtifactsVersion, "v")
-
-	return &gardener.ExtensionConfig{
-		Name:                "provider-gdch",
-		HelmChartRef:        ptr.To(fmt.Sprintf("%s/%s:%s", harborInstanceURL, releaseConfig.ExtensionProviderGdchHelmChartName, extensionProviderChartVersion)),
-		ImagePullSecretName: gardener.ImagePullSecretName,
-		Resources: []gardencorev1beta1.ControllerResource{
-			{
-				Kind:    "Infrastructure",
-				Type:    "gdch",
-				Primary: ptr.To(true),
-			},
-			{
-				Kind:    "ControlPlane",
-				Type:    "gdch",
-				Primary: ptr.To(true),
-			},
-			{
-				Kind:    "Worker",
-				Type:    "gdch",
-				Primary: ptr.To(true),
-			},
-			{
-				Kind:    "DNSRecord",
-				Type:    "gdch-dns",
-				Primary: ptr.To(true),
-			},
-			{
-				Kind:    "BackupBucket",
-				Type:    "gdch",
-				Primary: ptr.To(true),
-			},
-			{
-				Kind:    "BackupEntry",
-				Type:    "gdch",
-				Primary: ptr.To(true),
-			},
-		},
-		Values: map[string]interface{}{
-			"image": map[string]interface{}{
-				"repository": fmt.Sprintf("%s/%s", harborInstanceURL, releaseConfig.ExtensionProviderGdchImageName),
-				"tag":        gardenerArtifactsVersion,
-				"pullPolicy": "Always",
-			},
-			"imageVectorOverwrite": imageOverwrite,
-		},
-	}, nil
-}
-
-// extensionProviderImageOverwrite generates the image vector overwrite YAML for the extension provider.
-func extensionProviderImageOverwrite(opts imageOverwriteOptions) (string, error) {
-	if opts.GardenerConfig == nil || opts.GardenerConfig.CSIImages == nil {
-		return "", fmt.Errorf("gardener CSIImages configuration is missing")
-	}
-	csiImages := opts.GardenerConfig.CSIImages
-	mcmTag := mcmArtifactsVersion
-	if mcmTag == "" {
-		mcmTag = gardenerArtifactsVersion
-	}
-	ccmTag := ccmArtifactsVersion
-	if ccmTag == "" {
-		ccmTag = gardenerArtifactsVersion
-	}
-	images := []image{
-		{"machine-controller-manager-provider-gdch", fmt.Sprintf("%s/%s", opts.HarborInstanceURL, releaseConfig.MachineControllerManagerProviderImageName), mcmTag},
-		{"cloud-controller-manager", fmt.Sprintf("%s/%s", opts.HarborInstanceURL, releaseConfig.CloudControllerManagerImageName), ccmTag},
-		{"csi-driver", csiImages.CSIDriver.Repository, csiImages.CSIDriver.Tag},
-		{"csi-provisioner", csiImages.CSIProvisioner.Repository, csiImages.CSIProvisioner.Tag},
-		{"csi-attacher", csiImages.CSIAttacher.Repository, csiImages.CSIAttacher.Tag},
-		{"csi-liveness-probe", csiImages.CSILivenessProbe.Repository, csiImages.CSILivenessProbe.Tag},
-		{"csi-node-driver-registrar", csiImages.CSINodeDriverRegistrar.Repository, csiImages.CSINodeDriverRegistrar.Tag},
-		{"csi-snapshotter", csiImages.CSISnapshotter.Repository, csiImages.CSISnapshotter.Tag},
-		{"csi-resizer", csiImages.CSIResizer.Repository, csiImages.CSIResizer.Tag},
-		{"csi-snapshot-controller", csiImages.CSISnapshotController.Repository, csiImages.CSISnapshotController.Tag},
-	}
-
-	imageVector := struct {
-		Images []image `yaml:"images"`
-	}{
-		Images: images,
-	}
-
-	yamlBytes, err := yaml.Marshal(imageVector)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal image vector: %w", err)
-	}
-	return string(yamlBytes), nil
 }
 
 // deployGardenlet generates Helm values and deploys the Gardenlet chart to the cluster that hosts the seed cluster.

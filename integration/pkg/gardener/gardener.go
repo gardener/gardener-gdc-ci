@@ -359,6 +359,194 @@ func DeployOperatorExtension(ctx context.Context, runtimeClusterClient client.Wi
 	return nil
 }
 
+var requiredOperatorExtensionConditions = []gardencorev1beta1.ConditionType{
+	operatorv1alpha1.ExtensionInstalled,
+	operatorv1alpha1.ExtensionHealthy,
+	operatorv1alpha1.ExtensionAdmissionHealthy,
+}
+
+// WaitForOperatorExtensionReady polls the operator Extension resource on the runtime cluster until
+// its status observes the current generation and the Installed, RuntimeHealthy, and AdmissionHealthy
+// conditions are all True.
+func WaitForOperatorExtensionReady(ctx context.Context, runtimeClusterClient client.Reader, extensionName string, pollInterval, timeout time.Duration) error {
+	if runtimeClusterClient == nil {
+		return fmt.Errorf("runtime cluster client must not be nil")
+	}
+	if extensionName == "" {
+		return fmt.Errorf("extension name must not be empty")
+	}
+	if pollInterval <= 0 {
+		pollInterval = 10 * time.Second
+	}
+
+	var (
+		lastLog    string
+		lastStatus string
+		lastErr    error
+	)
+
+	pollErr := wait.PollUntilContextTimeout(ctx, pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		ext := &operatorv1alpha1.Extension{}
+		if err := runtimeClusterClient.Get(ctx, client.ObjectKey{Name: extensionName}, ext); err != nil {
+			lastErr = err
+			msg := fmt.Sprintf("get error: %v", err)
+			if msg != lastLog {
+				lastLog = msg
+				fmt.Printf("Operator extension %q status check failed (retrying): %v\n", extensionName, err)
+			}
+			return false, nil
+		}
+		lastErr = nil
+
+		statusSummary := formatOperatorExtensionStatus(ext)
+		lastStatus = statusSummary
+
+		if operatorExtensionReady(ext) {
+			fmt.Printf("Operator extension %q is ready: %s\n", extensionName, statusSummary)
+			return true, nil
+		}
+
+		if statusSummary != lastLog {
+			lastLog = statusSummary
+			fmt.Printf("Waiting for operator extension %q: %s\n", extensionName, statusSummary)
+		}
+		return false, nil
+	})
+	if pollErr != nil {
+		switch {
+		case lastErr != nil && lastStatus != "":
+			return fmt.Errorf("operator extension %q did not become ready within %s (%w); last get error: %v; last observed state: %s",
+				extensionName, timeout, pollErr, lastErr, lastStatus)
+		case lastErr != nil:
+			return fmt.Errorf("operator extension %q did not become ready within %s (%w); last get error: %v",
+				extensionName, timeout, pollErr, lastErr)
+		case lastStatus != "":
+			return fmt.Errorf("operator extension %q did not become ready within %s (%w); last observed state: %s",
+				extensionName, timeout, pollErr, lastStatus)
+		default:
+			return fmt.Errorf("operator extension %q did not become ready within %s: %w", extensionName, timeout, pollErr)
+		}
+	}
+	return nil
+}
+
+func operatorExtensionReady(ext *operatorv1alpha1.Extension) bool {
+	if ext == nil || ext.Generation <= 0 || ext.Status.ObservedGeneration < ext.Generation {
+		return false
+	}
+	condByType := make(map[gardencorev1beta1.ConditionType]gardencorev1beta1.Condition, len(ext.Status.Conditions))
+	for _, c := range ext.Status.Conditions {
+		condByType[c.Type] = c
+	}
+	for _, reqType := range requiredOperatorExtensionConditions {
+		c, ok := condByType[reqType]
+		if !ok || c.Status != gardencorev1beta1.ConditionTrue {
+			return false
+		}
+	}
+	return true
+}
+
+func formatOperatorExtensionStatus(ext *operatorv1alpha1.Extension) string {
+	condByType := make(map[gardencorev1beta1.ConditionType]gardencorev1beta1.Condition, len(ext.Status.Conditions))
+	for _, c := range ext.Status.Conditions {
+		condByType[c.Type] = c
+	}
+	parts := make([]string, 0, len(requiredOperatorExtensionConditions))
+	for _, reqType := range requiredOperatorExtensionConditions {
+		c, ok := condByType[reqType]
+		if !ok {
+			parts = append(parts, fmt.Sprintf("%s=<missing>", reqType))
+			continue
+		}
+		reason := c.Reason
+		if reason == "" {
+			reason = "<none>"
+		}
+		message := c.Message
+		if message == "" {
+			message = "<none>"
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s(reason=%s, message=%s)", reqType, c.Status, reason, message))
+	}
+	return fmt.Sprintf("generation=%d observedGeneration=%d conditions=[%s]",
+		ext.Generation, ext.Status.ObservedGeneration, strings.Join(parts, "; "))
+}
+
+// WaitForControllerDeploymentHelmChart polls a ControllerDeployment on the Virtual Garden cluster
+// until its Helm OCI repository ref matches expectedChartRef.
+func WaitForControllerDeploymentHelmChart(ctx context.Context, gardenClient client.Reader, deploymentName, expectedChartRef string, pollInterval, timeout time.Duration) error {
+	if gardenClient == nil {
+		return fmt.Errorf("garden client must not be nil")
+	}
+	if deploymentName == "" {
+		return fmt.Errorf("controller deployment name must not be empty")
+	}
+	if expectedChartRef == "" {
+		return fmt.Errorf("expected chart ref must not be empty")
+	}
+	if pollInterval <= 0 {
+		pollInterval = 5 * time.Second
+	}
+
+	var (
+		lastLog         string
+		lastObservedRef string
+		hasObserved     bool
+		lastErr         error
+	)
+
+	pollErr := wait.PollUntilContextTimeout(ctx, pollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		cd := &gardencorev1.ControllerDeployment{}
+		if err := gardenClient.Get(ctx, client.ObjectKey{Name: deploymentName}, cd); err != nil {
+			lastErr = err
+			msg := fmt.Sprintf("get error: %v", err)
+			if msg != lastLog {
+				lastLog = msg
+				fmt.Printf("ControllerDeployment %q check failed (retrying): %v\n", deploymentName, err)
+			}
+			return false, nil
+		}
+		lastErr = nil
+
+		observedRef := "<nil>"
+		if cd.Helm != nil && cd.Helm.OCIRepository != nil && cd.Helm.OCIRepository.Ref != nil {
+			if *cd.Helm.OCIRepository.Ref == expectedChartRef {
+				fmt.Printf("ControllerDeployment %q synced to Helm OCI chart ref %q\n", deploymentName, expectedChartRef)
+				return true, nil
+			}
+			observedRef = fmt.Sprintf("%q", *cd.Helm.OCIRepository.Ref)
+		}
+
+		lastObservedRef = observedRef
+		hasObserved = true
+		msg := fmt.Sprintf("observed=%s", observedRef)
+		if msg != lastLog {
+			lastLog = msg
+			fmt.Printf("Waiting for ControllerDeployment %q Helm OCI chart ref %q (current: %s)\n",
+				deploymentName, expectedChartRef, observedRef)
+		}
+		return false, nil
+	})
+	if pollErr != nil {
+		switch {
+		case lastErr != nil && hasObserved:
+			return fmt.Errorf("ControllerDeployment %q did not sync to Helm OCI chart ref %q within %s (%w); last get error: %v; last observed ref: %s",
+				deploymentName, expectedChartRef, timeout, pollErr, lastErr, lastObservedRef)
+		case lastErr != nil:
+			return fmt.Errorf("ControllerDeployment %q did not sync to Helm OCI chart ref %q within %s (%w); last get error: %v",
+				deploymentName, expectedChartRef, timeout, pollErr, lastErr)
+		case hasObserved:
+			return fmt.Errorf("ControllerDeployment %q did not sync to Helm OCI chart ref %q within %s (%w); last observed ref: %s",
+				deploymentName, expectedChartRef, timeout, pollErr, lastObservedRef)
+		default:
+			return fmt.Errorf("ControllerDeployment %q did not sync to Helm OCI chart ref %q within %s: %w",
+				deploymentName, expectedChartRef, timeout, pollErr)
+		}
+	}
+	return nil
+}
+
 // GetShoot retrieves a Shoot object from the Kubernetes cluster.
 func GetShoot(ctx context.Context, gardenClient client.WithWatch, objKey client.ObjectKey) (*gardencorev1beta1.Shoot, error) {
 	shoot := &gardencorev1beta1.Shoot{}
