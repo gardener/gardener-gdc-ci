@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/utils/ptr"
@@ -83,7 +84,12 @@ func TestCreateGardenCluster(t *testing.T) {
 		t.Fatalf("failed to deploy gdch extension: %v", err)
 	}
 
-	t.Logf("Successfully deployed extension on runtime cluster.")
+	t.Logf("Waiting for operator extension %q to become ready on runtime cluster", extensionProviderName)
+	if err := gardener.WaitForOperatorExtensionReady(ctx, releaseConfigData.RuntimeClusterClient, extensionProviderName, 10*time.Second, 10*time.Minute); err != nil {
+		t.Fatalf("operator extension %q did not become ready: %v", extensionProviderName, err)
+	}
+
+	t.Logf("Successfully deployed and verified operator extension on runtime cluster.")
 }
 
 // validateFlags checks if all the required command-line flags are provided.
