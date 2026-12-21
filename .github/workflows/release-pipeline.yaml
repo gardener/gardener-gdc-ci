@@ -170,6 +170,7 @@ jobs:
         id: stage_security_scan
         env:
           ENFORCE_SECURITY_GATE: ${{ github.event_name == 'schedule' && 'true' || (inputs.enforce_security_gate == false && 'false' || 'true') }}
+          PROMOTE_ADVISORY_POLICIES: 'true'
         run: ./scripts/release/helpers/security_scan.sh
 
       - name: Upload Security Scan Reports (SARIF & Trivy JSON)

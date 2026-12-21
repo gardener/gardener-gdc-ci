@@ -435,7 +435,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-RBAC-001"]
             self.assertEqual(len(hits), 4)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_image_001_catches_unpinned_imagevector_latest_and_private_dev_registries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -466,7 +466,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-IMAGE-001"]
             self.assertEqual(len(hits), 6)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_backup_001_catches_unstripped_etcd_secret_and_embedded_backup_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -491,7 +491,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-BACKUP-001"]
             self.assertEqual(len(hits), 2)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
             # Partial stripping (missing gdch-config) should still be caught
             _write(
@@ -530,7 +530,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-STORAGE-001"]
             self.assertEqual(len(hits), 2)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_etcd_001_catches_either_contains_and_unchecked_container_deref(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -550,7 +550,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-ETCD-001"]
             self.assertEqual(len(hits), 2)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_admission_001_catches_shoot_cidr_and_ncp_validation_gaps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -578,7 +578,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-ADMISSION-001"]
             self.assertEqual(len(hits), 5)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_parentref_001_catches_noop_validator_and_missing_parent_subnet_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -599,7 +599,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-PARENTREF-001"]
             self.assertEqual(len(hits), 3)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_dns_001_catches_unhashed_names_ignored_cluster_and_missing_endpoint_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -620,7 +620,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-DNS-001"]
             self.assertEqual(len(hits), 3)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_kubeconfig_001_catches_key_string_and_missing_key_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,7 +634,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-KUBECONFIG-001"]
             self.assertEqual(len(hits), 2)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_advisory_ext_crd_001_catches_json_marshal_and_regex_rewriting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -653,7 +653,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "EXT-CRD-001"]
             self.assertEqual(len(hits), 1)
-            self.assertEqual(hits[0].severity, "ADVISORY")
+            self.assertEqual(hits[0].severity, "BLOCKING")
 
     def test_advisory_mcm_ownership_001_catches_blind_already_exists_unimplemented_status_and_unverified_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -680,7 +680,7 @@ class PolicyCheckTest(unittest.TestCase):
             findings = policy_check.evaluate_repositories(src_root=src, run_helm_canary=False)
             hits = [f for f in findings if f.rule_id == "MCM-OWNERSHIP-001"]
             self.assertEqual(len(hits), 3)
-            self.assertTrue(all(f.severity == "ADVISORY" for f in hits))
+            self.assertTrue(all(f.severity == "BLOCKING" for f in hits))
 
     def test_promote_advisory_turns_phase2_rules_blocking_in_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -699,7 +699,17 @@ class PolicyCheckTest(unittest.TestCase):
                 "}\n",
             )
 
-            # Default mode: advisory warnings only, exit code 0
+            # Default mode (unset env): design-level rules are blocking, exit code 1
+            out_default, err_default = io.StringIO(), io.StringIO()
+            env_without_toggle = {k: v for k, v in os.environ.items() if k != "PROMOTE_ADVISORY_POLICIES"}
+            with mock.patch.dict(os.environ, env_without_toggle, clear=True):
+                with contextlib.redirect_stdout(out_default), contextlib.redirect_stderr(err_default):
+                    rc_default = policy_check.main(["--src-root", str(src), "--skip-helm"])
+            self.assertEqual(rc_default, 1)
+            self.assertIn("::error::[Policy EXT-KUBECONFIG-001]", err_default.getvalue())
+            self.assertIn("::error::[Policy MCM-OWNERSHIP-001]", err_default.getvalue())
+
+            # Explicit downgrade via PROMOTE_ADVISORY_POLICIES=false env var: advisory warnings only, exit code 0
             out_adv, err_adv = io.StringIO(), io.StringIO()
             with mock.patch.dict(os.environ, {"PROMOTE_ADVISORY_POLICIES": "false"}):
                 with contextlib.redirect_stdout(out_adv), contextlib.redirect_stderr(err_adv):
@@ -709,15 +719,24 @@ class PolicyCheckTest(unittest.TestCase):
             self.assertIn("::warning::[Advisory MCM-OWNERSHIP-001]", err_adv.getvalue())
             self.assertNotIn("::error::", err_adv.getvalue())
 
-            # Promoted mode via CLI flag: advisory rules become blocking, exit code 1
+            # Explicit downgrade via --no-promote-advisory CLI flag: advisory warnings only, exit code 0
+            out_no_prom, err_no_prom = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_no_prom), contextlib.redirect_stderr(err_no_prom):
+                rc_no_prom = policy_check.main(["--src-root", str(src), "--skip-helm", "--no-promote-advisory"])
+            self.assertEqual(rc_no_prom, 0)
+            self.assertIn("::warning::[Advisory EXT-KUBECONFIG-001]", err_no_prom.getvalue())
+            self.assertNotIn("::error::", err_no_prom.getvalue())
+
+            # Explicit promoted mode via CLI flag overrides PROMOTE_ADVISORY_POLICIES=false: exit code 1
             out_prom, err_prom = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out_prom), contextlib.redirect_stderr(err_prom):
-                rc_promoted = policy_check.main(["--src-root", str(src), "--skip-helm", "--promote-advisory"])
+            with mock.patch.dict(os.environ, {"PROMOTE_ADVISORY_POLICIES": "false"}):
+                with contextlib.redirect_stdout(out_prom), contextlib.redirect_stderr(err_prom):
+                    rc_promoted = policy_check.main(["--src-root", str(src), "--skip-helm", "--promote-advisory"])
             self.assertEqual(rc_promoted, 1)
             self.assertIn("::error::[Policy EXT-KUBECONFIG-001]", err_prom.getvalue())
             self.assertIn("::error::[Policy MCM-OWNERSHIP-001]", err_prom.getvalue())
 
-            # Promoted mode via PROMOTE_ADVISORY_POLICIES=true env var: exit code 1
+            # Explicit PROMOTE_ADVISORY_POLICIES=true env var: exit code 1
             out_env, err_env = io.StringIO(), io.StringIO()
             with mock.patch.dict(os.environ, {"PROMOTE_ADVISORY_POLICIES": "true"}):
                 with contextlib.redirect_stdout(out_env), contextlib.redirect_stderr(err_env):
