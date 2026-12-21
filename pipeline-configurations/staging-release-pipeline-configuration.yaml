@@ -40,7 +40,7 @@ gdc:
       project: sapbtp
   secondaryProject: sap-gardener
 gardener:
-  gardenerVersion: v1.154.1
+  gardenerVersion: v1.154.7
   kubernetesVersion: 1.35.0
   testImage: docker.io/library/nginx:alpine
   ciliumExtension:
