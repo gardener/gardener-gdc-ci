@@ -230,5 +230,39 @@ class CICommonGdcloudPluginsTest(unittest.TestCase):
                 os.chmod(plugins_dir, stat.S_IRWXU)
 
 
+class ReleaseConstantsTest(unittest.TestCase):
+
+    def test_does_not_merge_ephemeral_docker_config_into_harbor_secret(self):
+        constants_sh = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "release",
+            "helpers",
+            "constants.sh",
+        )
+        harbor_only = '{"auths":{"harbor.example.test":{"auth":"aGFyYm9y"}}}'
+        ephemeral_ghcr = '{"auths":{"ghcr.io":{"auth":"ZXBoZW1lcmFs"}}}'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            docker_dir = os.path.join(tmpdir, ".docker")
+            os.makedirs(docker_dir)
+            with open(os.path.join(docker_dir, "config.json"), "w", encoding="utf-8") as f:
+                f.write(ephemeral_ghcr)
+            env = os.environ.copy()
+            env.update({
+                "HOME": tmpdir,
+                "RELEASE_WORK_DIR": os.path.join(tmpdir, "work"),
+                "GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON": harbor_only,
+            })
+            res = subprocess.run(
+                ["bash", "-c", f'set -euo pipefail; source "{constants_sh}"; printf "%s" "${{GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON}}"'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertEqual(res.stdout, harbor_only)
+            self.assertNotIn("ghcr.io", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

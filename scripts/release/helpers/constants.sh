@@ -40,9 +40,6 @@ export EXTERNAL_DNS_REF="${EXTERNAL_DNS_REF:-master}"
 export CLOUD_PROVIDER_GDC_REPO="${CLOUD_PROVIDER_GDC_REPO:-https://github.com/GoogleCloudPlatform/cloud-provider-gdc.git}"
 export CLOUD_PROVIDER_GDC_REF="${CLOUD_PROVIDER_GDC_REF:-main}"
 
-# When running in GitHub Actions, merge ~/.docker/config.json (which contains the ghcr.io login)
-# with GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON so cluster imagePullSecrets can pull from both GHCR and Harbor.
-if [[ -f "${HOME}/.docker/config.json" && -n "${GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON:-}" ]] && command -v jq >/dev/null 2>&1; then
-  GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON="$(jq -c -s 'reduce .[] as $item ({}; . * $item)' "${HOME}/.docker/config.json" <(printf '%s' "${GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON}"))"
-  export GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON
-fi
+# Keep ~/.docker/config.json separate from GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON:
+# short-lived CI registry tokens expire after the run, while public GHCR charts
+# and images can be pulled without authentication.
