@@ -197,6 +197,13 @@ func NewGardenClient(gardenKubeconfigPath string) (client.WithWatch, error) {
 	return clients.WatchClient, nil
 }
 
+func pullSecretRef(name string) *corev1.LocalObjectReference {
+	if name == "" {
+		return nil
+	}
+	return &corev1.LocalObjectReference{Name: name}
+}
+
 // deployExtension is a helper function that deploys a Gardener extension with the given configuration
 func DeployExtension(ctx context.Context, gardenClient client.WithWatch, config *ExtensionConfig) error {
 	valuesBytes, err := json.Marshal(config.Values)
@@ -215,10 +222,8 @@ func DeployExtension(ctx context.Context, gardenClient client.WithWatch, config 
 		_, updateErr := controllerutil.CreateOrUpdate(ctx, gardenClient, controllerDeployment, func() error {
 			controllerDeployment.Helm = &gardencorev1.HelmControllerDeployment{
 				OCIRepository: &gardencorev1.OCIRepository{
-					Ref: config.HelmChartRef,
-					PullSecretRef: &corev1.LocalObjectReference{
-						Name: config.ImagePullSecretName,
-					},
+					Ref:           config.HelmChartRef,
+					PullSecretRef: pullSecretRef(config.ImagePullSecretName),
 				},
 				Values: &apiextensionsv1.JSON{Raw: valuesBytes},
 			}
@@ -301,10 +306,8 @@ func DeployOperatorExtension(ctx context.Context, runtimeClusterClient client.Wi
 						RuntimeCluster: &operatorv1alpha1.DeploymentSpec{
 							Helm: &operatorv1alpha1.ExtensionHelm{
 								OCIRepository: &gardencorev1.OCIRepository{
-									Ref: config.AdmissionRuntimeHelmChartRef,
-									PullSecretRef: &corev1.LocalObjectReference{
-										Name: config.ImagePullSecretName,
-									},
+									Ref:           config.AdmissionRuntimeHelmChartRef,
+									PullSecretRef: pullSecretRef(config.ImagePullSecretName),
 								},
 							},
 						},
@@ -312,10 +315,8 @@ func DeployOperatorExtension(ctx context.Context, runtimeClusterClient client.Wi
 						VirtualCluster: &operatorv1alpha1.DeploymentSpec{
 							Helm: &operatorv1alpha1.ExtensionHelm{
 								OCIRepository: &gardencorev1.OCIRepository{
-									Ref: config.AdmissionApplicationHelmChartRef,
-									PullSecretRef: &corev1.LocalObjectReference{
-										Name: config.ImagePullSecretName,
-									},
+									Ref:           config.AdmissionApplicationHelmChartRef,
+									PullSecretRef: pullSecretRef(config.ImagePullSecretName),
 								},
 							},
 						},
@@ -324,10 +325,8 @@ func DeployOperatorExtension(ctx context.Context, runtimeClusterClient client.Wi
 						DeploymentSpec: operatorv1alpha1.DeploymentSpec{
 							Helm: &operatorv1alpha1.ExtensionHelm{
 								OCIRepository: &gardencorev1.OCIRepository{
-									Ref: config.ExtensionProviderHelmChartRef,
-									PullSecretRef: &corev1.LocalObjectReference{
-										Name: config.ImagePullSecretName,
-									},
+									Ref:           config.ExtensionProviderHelmChartRef,
+									PullSecretRef: pullSecretRef(config.ImagePullSecretName),
 								},
 							},
 						},

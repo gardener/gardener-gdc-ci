@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,6 +110,10 @@ func init() {
 	utilruntime.Must(RegisterGDCSchemes(managementSchema))
 }
 
+// ErrOptionalSecretNotConfigured indicates that an optional secret (such as
+// private Harbor image-pull credentials) is not set in the environment.
+var ErrOptionalSecretNotConfigured = errors.New("optional secret not configured")
+
 // AccessLatestSecret fetches a secret from environment variables or local credential files
 // injected by GitHub Actions Secrets.
 // This function is defined as a variable to allow mocking in unit tests.
@@ -137,7 +142,7 @@ var AccessLatestSecret = func(ctx context.Context, secretName string) ([]byte, e
 			}
 			return data, nil
 		}
-		return nil, fmt.Errorf("Harbor docker config credentials not set; set GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON or HARBOR_DOCKER_CONFIG_FILE")
+		return nil, fmt.Errorf("%w: set GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON or HARBOR_DOCKER_CONFIG_FILE if private registry auth is required", ErrOptionalSecretNotConfigured)
 	default:
 		return nil, fmt.Errorf("unknown secret %q", secretName)
 	}

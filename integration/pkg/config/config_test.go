@@ -15,8 +15,10 @@
 package config
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -79,6 +81,33 @@ func TestFetchGDCCADataVerifiesTLSAndSupportsBootstrapCA(t *testing.T) {
 		t.Cleanup(func() { status = http.StatusOK })
 		if _, err := FetchGDCCAData(srv.URL); err == nil {
 			t.Fatal("expected error for HTTP 503 response")
+		}
+	})
+}
+
+func TestAccessLatestSecretOptionalHarborCredentials(t *testing.T) {
+	t.Run("returns ErrOptionalSecretNotConfigured when unset", func(t *testing.T) {
+		t.Setenv("GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON", "")
+		t.Setenv("HARBOR_DOCKER_CONFIG_FILE", "")
+		data, err := AccessLatestSecret(context.Background(), "harbor-docker-config")
+		if !errors.Is(err, ErrOptionalSecretNotConfigured) {
+			t.Fatalf("err = %v, want ErrOptionalSecretNotConfigured", err)
+		}
+		if len(data) != 0 {
+			t.Fatalf("data = %q, want empty", string(data))
+		}
+	})
+
+	t.Run("returns credentials when GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON is set", func(t *testing.T) {
+		want := `{"auths":{"harbor.example.test":{"auth":"dGVzdA=="}}}`
+		t.Setenv("GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON", want)
+		t.Setenv("HARBOR_DOCKER_CONFIG_FILE", "")
+		data, err := AccessLatestSecret(context.Background(), "harbor-docker-config")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(data) != want {
+			t.Fatalf("data = %q, want %q", string(data), want)
 		}
 	})
 }

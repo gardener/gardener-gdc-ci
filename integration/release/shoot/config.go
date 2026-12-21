@@ -250,13 +250,20 @@ func newCloudProfileSpec(t *testing.T, cfg *config.ReleaseTestConfig, harborRegi
 	}
 }
 
+func imagePullSecretName(cfg *config.ReleaseTestConfig) string {
+	if len(cfg.ImagePullCredentials) == 0 {
+		return ""
+	}
+	return gardener.ImagePullSecretName
+}
+
 // newCiliumExtensionConfig creates the configuration for the Cilium extension.
 func newCiliumExtensionConfig(t *testing.T, cfg *config.ReleaseTestConfig) *gardener.ExtensionConfig {
 	t.Logf("Creating Cilium extension config with version %s", cfg.Gardener.CiliumExtension.Version)
 	return &gardener.ExtensionConfig{
 		Name:                "networking-cilium",
 		HelmChartRef:        &cfg.Gardener.CiliumExtension.HelmChartRef,
-		ImagePullSecretName: gardener.ImagePullSecretName,
+		ImagePullSecretName: imagePullSecretName(cfg),
 		Resources: []gardencorev1beta1.ControllerResource{{
 			Kind:    "Network",
 			Type:    "cilium",
@@ -277,7 +284,7 @@ func newGardenlinuxExtensionConfig(t *testing.T, cfg *config.ReleaseTestConfig) 
 	return &gardener.ExtensionConfig{
 		Name:                "os-gardenlinux",
 		HelmChartRef:        &cfg.Gardener.GardenlinuxExtension.HelmChartRef,
-		ImagePullSecretName: gardener.ImagePullSecretName,
+		ImagePullSecretName: imagePullSecretName(cfg),
 		Resources: []gardencorev1beta1.ControllerResource{{
 			Kind:    "OperatingSystemConfig",
 			Type:    "gardenlinux",
@@ -303,7 +310,7 @@ func newExternalDNSExtensionConfig(t *testing.T, cfg *config.ReleaseTestConfig, 
 	return &gardener.ExtensionConfig{
 		Name:                "extension-shoot-dns-service",
 		HelmChartRef:        &cfg.Gardener.ExternalDNSExtension.HelmChartRef,
-		ImagePullSecretName: gardener.ImagePullSecretName,
+		ImagePullSecretName: imagePullSecretName(cfg),
 		Resources: []gardencorev1beta1.ControllerResource{{
 			Kind: "Extension",
 			Type: "shoot-dns-service",

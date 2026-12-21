@@ -122,7 +122,6 @@ jobs:
       CLOUD_PROVIDER_GDC_REF: ${{ inputs.cloud_provider_gdc_ref || 'main' }}
       SKIP_CONFORMANCE: ${{ inputs.skip_conformance || 'false' }}
       GDC_RELEASE_SERVICE_ACCOUNT_KEY: ${{ secrets.GDC_RELEASE_SERVICE_ACCOUNT_KEY }}
-      GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON: ${{ secrets.GDC_RELEASE_HARBOR_DOCKER_CONFIG_JSON }}
       # Optional PEM CA for labs whose console certificate is not publicly trusted.
       GDC_BOOTSTRAP_CA_PEM: ${{ vars.GDC_BOOTSTRAP_CA_PEM }}
     steps:

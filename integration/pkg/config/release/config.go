@@ -16,6 +16,7 @@ package release
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -160,7 +161,7 @@ func LoadReleaseTestConfig(releaseConfigurationFilePath, gardenerArtifactsVersio
 	var pullCredentials []byte
 	if !options.SkipImagePullCredentials {
 		pullCredentials, err = config.AccessLatestSecret(ctx, "harbor-docker-config")
-		if err != nil {
+		if err != nil && !errors.Is(err, config.ErrOptionalSecretNotConfigured) {
 			return nil, fmt.Errorf("failed to fetch harbor docker config secret: %w", err)
 		}
 	}

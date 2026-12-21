@@ -144,9 +144,11 @@ func TestCreateSeedCluster(t *testing.T) {
 		t.Fatalf("failed to create bootstrap token secret: %v", err)
 	}
 
-	t.Log("Creating image pull secret in virtual garden")
-	if err := gardener.CreateImagePullSecret(ctx, gardenClient, releaseConfigData.ImagePullCredentials); err != nil {
-		t.Fatalf("failed to create image pull secret: %v", err)
+	if len(releaseConfigData.ImagePullCredentials) > 0 {
+		t.Log("Creating image pull secret in virtual garden")
+		if err := gardener.CreateImagePullSecret(ctx, gardenClient, releaseConfigData.ImagePullCredentials); err != nil {
+			t.Fatalf("failed to create image pull secret: %v", err)
+		}
 	}
 
 	t.Log("Creating Gardener secrets")
