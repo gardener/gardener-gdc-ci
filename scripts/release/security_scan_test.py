@@ -23,6 +23,7 @@ class SecurityScanTest(unittest.TestCase):
                        govuln_finding: bool = False, image_medium_cve: bool = False,
                        dns_medium_only: bool = False, config_high: bool = False,
                        policy_violation: bool = False,
+                       promoted_policy_violation: bool = False,
                        with_charts: bool = True, with_helm: bool = True,
                        helm_fails: bool = False, drop_repo: str | None = None,
                        drop_dockerfile: str | None = None) -> tuple[Path, Path]:
@@ -47,6 +48,13 @@ class SecurityScanTest(unittest.TestCase):
                     (repo_path / "Dockerfile").write_text("FROM gcr.io/distroless/static-debian13:nonroot\n", encoding="utf-8")
                 else:
                     (repo_path / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            if promoted_policy_violation and repo == "gardener-extension-provider-gdc":
+                kc = repo_path / "gdc" / "pkg" / "kubeconfig" / "kubeconfig.go"
+                kc.parent.mkdir(parents=True, exist_ok=True)
+                kc.write_text(
+                    'package kubeconfig\nfunc Raw() string { return fmt.Sprintf("--key-string=%s", encoded) }\n',
+                    encoding="utf-8",
+                )
 
         if with_charts and drop_repo != "gardener-extension-provider-gdc":
             charts_root = src_dir / "gardener-extension-provider-gdc" / "charts"
@@ -181,6 +189,7 @@ class SecurityScanTest(unittest.TestCase):
             ("gdc_image_medium", {"image_medium_cve": True}),
             ("config_high", {"config_high": True}),
             ("policy_violation", {"policy_violation": True}),
+            ("promoted_policy_violation", {"promoted_policy_violation": True}),
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 work_dir, bin_dir = self._setup_fixture(Path(tmp), **kwargs)

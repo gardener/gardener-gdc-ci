@@ -1530,7 +1530,7 @@ def evaluate_repositories(
     src_root: Path | None = None,
     ci_repo: Path | None = None,
     run_helm_canary: bool = True,
-    promote_advisory: bool = False,
+    promote_advisory: bool = True,
 ) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -1597,9 +1597,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-helm", action="store_true", help="Skip dynamic helm template canary checks.")
     parser.add_argument(
         "--promote-advisory",
-        action="store_true",
-        default=os.environ.get("PROMOTE_ADVISORY_POLICIES", "false").lower() == "true",
-        help="Treat advisory findings as blocking.",
+        action=argparse.BooleanOptionalAction,
+        default=(os.environ.get("PROMOTE_ADVISORY_POLICIES") or "true").lower() == "true",
+        help="Treat design-level policy rules as blocking (default: true; pass --no-promote-advisory or PROMOTE_ADVISORY_POLICIES=false to downgrade to advisory warnings).",
     )
     args = parser.parse_args(argv)
 
