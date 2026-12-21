@@ -24,7 +24,7 @@ gdc:
   globalAPIURL: https://global-api.gdc1.us-west6-c.staging.gpcdemolabs.com
   managementAPIURL: https://management-kube.apiserver.gdc1.us-west6-a.staging.gpcdemolabs.com
   consoleURL: https://console.gdc1.us-west6-a.staging.gpcdemolabs.com
-  harborRegistryURL: gardener-harbor-sapbtp.gdc1.us-west6-a.staging.gpcdemolabs.com/sap-gardener
+  harborRegistryURL: harbor.org.internal
   parentPrivateSubnetGroup: release-pipeline-parent-subnet-group
   parentPublicSubnetGroup: release-pipeline-parent-public-subnet-group
   dualZoneBucketLocation: async-grover-gonzo

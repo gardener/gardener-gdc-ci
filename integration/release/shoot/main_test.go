@@ -121,11 +121,13 @@ func TestCreateShootCluster(t *testing.T) {
 		}
 	}
 
-	// Create Image Pull Secret
+	// Create Image Pull Secret when private registry credentials are configured
 	gardenClient := releasePipelineCfg.TestShoot.VirtualGarden.Client
-	t.Log("Creating image pull secret in virtual garden")
-	if err := gardener.CreateImagePullSecret(ctx, gardenClient, releasePipelineCfg.ImagePullCredentials); err != nil {
-		t.Fatalf("failed to create image pull secret: %v", err)
+	if len(releasePipelineCfg.ImagePullCredentials) > 0 {
+		t.Log("Creating image pull secret in virtual garden")
+		if err := gardener.CreateImagePullSecret(ctx, gardenClient, releasePipelineCfg.ImagePullCredentials); err != nil {
+			t.Fatalf("failed to create image pull secret: %v", err)
+		}
 	}
 
 	// Deploy Networking-Cilium extension
@@ -515,20 +517,19 @@ func validateFlags(t *testing.T) error {
 func parseHarborUrl(harborRegistryURL string, t *testing.T) *harborRegistry {
 	parsedURL, err := url.Parse(harborRegistryURL)
 	if err != nil {
-		t.Fatalf("failed to parse harborRegistryURL %q: %v; URL must be in the format 'harbor.example.com/my-project'", harborRegistryURL, err)
+		t.Fatalf("failed to parse harborRegistryURL %q: %v; URL must be a registry host or 'harbor.example.com/my-project'", harborRegistryURL, err)
 	}
 
-	// If no scheme specified, Prepend the default scheme and re-parse
+	// If no scheme specified, prepend the default scheme and re-parse
 	if parsedURL.Scheme == "" {
 		parsedURL, err = url.Parse("https://" + harborRegistryURL)
+		if err != nil {
+			t.Fatalf("failed to parse harborRegistryURL %q: %v", harborRegistryURL, err)
+		}
 	}
 
 	if parsedURL.Host == "" {
 		t.Fatalf("Harbor URL is not specified")
-	}
-
-	if parsedURL.Path == "" {
-		t.Fatalf("Harbor project is not specified")
 	}
 
 	fullPathWithoutTrailingSlash := strings.TrimSuffix(parsedURL.Host+parsedURL.Path, "/")

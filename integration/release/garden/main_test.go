@@ -70,12 +70,16 @@ func TestCreateGardenCluster(t *testing.T) {
 		defer releaseConfigData.GDCClient.Cleanup()
 	}
 
-	t.Log("Creating image pull secret in runtime cluster")
-	if err := gardener.CreateImagePullSecret(ctx, releaseConfigData.RuntimeClusterClient, releaseConfigData.ImagePullCredentials); err != nil {
-		t.Fatalf("failed to create image pull secret: %v", err)
+	imagePullSecretName := ""
+	if len(releaseConfigData.ImagePullCredentials) > 0 {
+		t.Log("Creating image pull secret in runtime cluster")
+		if err := gardener.CreateImagePullSecret(ctx, releaseConfigData.RuntimeClusterClient, releaseConfigData.ImagePullCredentials); err != nil {
+			t.Fatalf("failed to create image pull secret: %v", err)
+		}
+		imagePullSecretName = gardener.ImagePullSecretName
 	}
 
-	extopConfig, err := newGdchExtopConfig(releaseConfig.CandidateRegistryURL(), gardenerArtifactsVersion, releaseConfigData.Gardener)
+	extopConfig, err := newGdchExtopConfig(releaseConfig.CandidateRegistryURL(), gardenerArtifactsVersion, imagePullSecretName, releaseConfigData.Gardener)
 	if err != nil {
 		t.Fatalf("failed to create extop config: %v", err)
 	}
@@ -112,7 +116,7 @@ type imageOverwriteOptions struct {
 }
 
 // newGdchExtopConfig creates a new ExtopConfig for the GDCH extension provider.
-func newGdchExtopConfig(harborInstanceURL, imageTag string, gardenerConfig *config.GardenerConfig) (*gardener.ExtopConfig, error) {
+func newGdchExtopConfig(harborInstanceURL, imageTag, imagePullSecretName string, gardenerConfig *config.GardenerConfig) (*gardener.ExtopConfig, error) {
 	imageOverwrite, err := extensionProviderImageOverwrite(imageOverwriteOptions{
 		HarborInstanceURL: harborInstanceURL,
 		ImageTag:          imageTag,
@@ -152,7 +156,7 @@ func newGdchExtopConfig(harborInstanceURL, imageTag string, gardenerConfig *conf
 			},
 			"imageVectorOverwrite": imageOverwrite,
 		},
-		ImagePullSecretName: gardener.ImagePullSecretName,
+		ImagePullSecretName: imagePullSecretName,
 	}, nil
 }
 
