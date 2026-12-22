@@ -12,6 +12,8 @@ source "${SCRIPT_DIR}/helpers/constants.sh"
 source "${REPO_ROOT}/scripts/ci-common.sh"
 # shellcheck source=scripts/release/helpers/imagevector.sh
 source "${SCRIPT_DIR}/helpers/imagevector.sh"
+# shellcheck source=scripts/release/helpers/github_release.sh
+source "${SCRIPT_DIR}/helpers/github_release.sh"
 
 echo "=== Stage 1: Build and Push Candidate Artifacts (GitHub -> GHCR) ==="
 
@@ -239,6 +241,17 @@ EOF
 
 echo "Release metadata written to ${RELEASE_METADATA_FILE}:"
 cat "${RELEASE_METADATA_FILE}"
+
+# In release mode, fail fast before building candidate images or spending hours on E2E/conformance
+# if any target release tag already exists on a different commit (e.g., an orphaned tag protected
+# by an org tag immutability ruleset).
+if [[ "${RELEASE_MODE}" == "release" ]]; then
+  echo "Preflight-checking target release tags before building candidate artifacts..."
+  preflight_check_release_tags \
+    "${MCM_GDC_DIR}" "${MCM_PROVIDER_GDC_REPO}" "${MCM_PROVIDER_GDC_ARTIFACTS_VERSION}" "${MCM_NEEDS_RELEASE}" \
+    "${CCM_GDC_DIR}" "${CLOUD_PROVIDER_GDC_REPO}" "${CLOUD_PROVIDER_GDC_ARTIFACTS_VERSION}" "${CCM_NEEDS_RELEASE}" \
+    "${EXT_DIR}" "${EXTENSION_GDC_REPO}" "${EXTENSION_GDC_ARTIFACTS_VERSION}" "${EXT_NEEDS_RELEASE}"
+fi
 
 # Publish initial in_progress entry to the dashboard so ongoing runs show resolved component versions and SHAs immediately
 DASHBOARD_SKIP_SUMMARY="true" \
