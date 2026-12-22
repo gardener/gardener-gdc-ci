@@ -87,7 +87,7 @@ jobs:
       release_mode: ${{ steps.auth.outputs.release_mode }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify maintainer authorization on manual dispatch
         id: auth
@@ -126,7 +126,7 @@ jobs:
       GDC_BOOTSTRAP_CA_PEM: ${{ vars.GDC_BOOTSTRAP_CA_PEM }}
     steps:
       - name: Checkout gardener-gdc-ci
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
