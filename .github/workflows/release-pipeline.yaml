@@ -157,7 +157,7 @@ jobs:
       # dedicated gardener-ci service account (or GitHub OIDC WIF) with roles/storage.objectUser on
       # gs://gardener-ci-pipeline before retiring dilipkumardk-gardener-lab.
       - name: Authenticate to Google Cloud (GCS Diagnostics & Conformance Bucket)
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           credentials_json: ${{ secrets.GCP_VIRTUAL_GARDEN_SERVICE_ACCOUNT_KEY }}
 
