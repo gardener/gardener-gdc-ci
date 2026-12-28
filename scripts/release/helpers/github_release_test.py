@@ -16,6 +16,7 @@ import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 GITHUB_RELEASE_SH = os.path.join(REPO_ROOT, "scripts", "release", "helpers", "github_release.sh")
+STAGE1_BUILD_SH = os.path.join(REPO_ROOT, "scripts", "release", "1-build_and_push_artifacts.sh")
 
 
 MOCK_GH_SCRIPT = """#!/usr/bin/env python3
@@ -345,6 +346,129 @@ class GitHubReleaseHelpersTest(unittest.TestCase):
             del_calls[0]["args"],
         )
         self.assertEqual([c for c in calls if c["args"][:2] == ["pr", "create"]], [])
+
+    def test_verify_release_tag_available_allows_unused_tag(self):
+        repo_dir = os.path.join(self.tmp.name, "repo_unused")
+        os.makedirs(repo_dir)
+        _init_repo(repo_dir)
+
+        res = self._run_bash(
+            f'verify_release_tag_available "{repo_dir}" "gardener/machine-controller-manager-provider-gdc" "v0.5.11" "HEAD"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(res.stderr, "")
+
+    def test_verify_release_tag_available_allows_matching_annotated_tag_ignoring_version(self):
+        repo_dir = os.path.join(self.tmp.name, "repo_annotated")
+        os.makedirs(repo_dir)
+        main_sha = _init_repo(repo_dir)
+
+        _git(repo_dir, "checkout", "-q", "--detach", main_sha)
+        with open(os.path.join(repo_dir, "VERSION"), "w", encoding="utf-8") as f:
+            f.write("v0.5.10\n")
+        _git(repo_dir, "add", "VERSION")
+        _git(repo_dir, "commit", "-q", "-m", "release v0.5.10")
+        _git(repo_dir, "tag", "-a", "v0.5.10", "-m", "Release v0.5.10")
+        _git(repo_dir, "checkout", "-q", "main")
+
+        res = self._run_bash(
+            f'verify_release_tag_available "{repo_dir}" "gardener/machine-controller-manager-provider-gdc" "v0.5.10" "HEAD"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+    def test_verify_release_tag_available_fails_on_divergent_orphaned_tag(self):
+        repo_dir = os.path.join(self.tmp.name, "repo_orphan")
+        os.makedirs(repo_dir)
+        old_sha = _init_repo(repo_dir)
+
+        # Simulate Dec 4 orphaned tag on an unmerged commit, while main later advances.
+        _git(repo_dir, "checkout", "-q", "--detach", old_sha)
+        with open(os.path.join(repo_dir, "VERSION"), "w", encoding="utf-8") as f:
+            f.write("v0.5.10\n")
+        _git(repo_dir, "add", "VERSION")
+        _git(repo_dir, "commit", "-q", "-m", "orphaned release v0.5.10")
+        orphan_sha = _git(repo_dir, "rev-parse", "HEAD")
+        _git(repo_dir, "tag", "v0.5.10", orphan_sha)
+
+        _git(repo_dir, "checkout", "-q", "main")
+        with open(os.path.join(repo_dir, "main.go"), "w", encoding="utf-8") as f:
+            f.write("package main\n// security fix\n")
+        _git(repo_dir, "add", "main.go")
+        _git(repo_dir, "commit", "-q", "-m", "security fix")
+        head_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+        res = self._run_bash(
+            f'verify_release_tag_available "{repo_dir}" "gardener/machine-controller-manager-provider-gdc" "v0.5.10" "HEAD"'
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("::error::Tag v0.5.10 already exists", res.stderr)
+        self.assertIn(orphan_sha, res.stderr)
+        self.assertIn(head_sha, res.stderr)
+        self.assertIn("Refusing to overwrite protected release tag", res.stderr)
+
+    def test_preflight_check_release_tags_passes_for_available_matching_and_skipped(self):
+        mcm_dir = os.path.join(self.tmp.name, "mcm_ok")
+        ccm_dir = os.path.join(self.tmp.name, "ccm_match")
+        ext_dir = os.path.join(self.tmp.name, "ext_skip")
+        for d in (mcm_dir, ccm_dir, ext_dir):
+            os.makedirs(d)
+
+        _init_repo(mcm_dir)
+        ccm_sha = _init_repo(ccm_dir)
+        _git(ccm_dir, "tag", "v0.5.8", ccm_sha)
+
+        ext_old = _init_repo(ext_dir)
+        _git(ext_dir, "tag", "v0.5.10", ext_old)
+        with open(os.path.join(ext_dir, "main.go"), "w", encoding="utf-8") as f:
+            f.write("package main\n// ignored because needs_release=false\n")
+        _git(ext_dir, "add", "main.go")
+        _git(ext_dir, "commit", "-q", "-m", "extra")
+
+        res = self._run_bash(
+            f'preflight_check_release_tags '
+            f'"{mcm_dir}" "https://github.com/gardener/machine-controller-manager-provider-gdc.git" "v0.5.11" "true" '
+            f'"{ccm_dir}" "https://github.com/GoogleCloudPlatform/cloud-provider-gdc.git" "v0.5.8" "true" '
+            f'"{ext_dir}" "https://github.com/gardener/gardener-extension-provider-gdc.git" "v0.5.10" "false"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Tag v0.5.11 is available on gardener/machine-controller-manager-provider-gdc.", res.stdout)
+        self.assertIn("Tag v0.5.8 already exists on GoogleCloudPlatform/cloud-provider-gdc with matching content", res.stdout)
+
+    def test_preflight_check_release_tags_reports_all_colliding_components(self):
+        mcm_dir = os.path.join(self.tmp.name, "mcm_bad")
+        ccm_dir = os.path.join(self.tmp.name, "ccm_ok")
+        ext_dir = os.path.join(self.tmp.name, "ext_bad")
+        for d in (mcm_dir, ccm_dir, ext_dir):
+            os.makedirs(d)
+
+        for d, tag in ((mcm_dir, "v0.5.10"), (ext_dir, "v0.5.11")):
+            old_sha = _init_repo(d)
+            _git(d, "tag", tag, old_sha)
+            with open(os.path.join(d, "main.go"), "w", encoding="utf-8") as f:
+                f.write("package main\n// newer commit\n")
+            _git(d, "add", "main.go")
+            _git(d, "commit", "-q", "-m", "newer commit")
+
+        _init_repo(ccm_dir)
+
+        res = self._run_bash(
+            f'preflight_check_release_tags '
+            f'"{mcm_dir}" "https://github.com/gardener/machine-controller-manager-provider-gdc.git" "v0.5.10" "true" '
+            f'"{ccm_dir}" "https://github.com/GoogleCloudPlatform/cloud-provider-gdc.git" "v0.5.8" "true" '
+            f'"{ext_dir}" "https://github.com/gardener/gardener-extension-provider-gdc.git" "v0.5.11" "true"'
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("gardener/machine-controller-manager-provider-gdc", res.stderr)
+        self.assertIn("gardener/gardener-extension-provider-gdc", res.stderr)
+        self.assertIn("Tag v0.5.8 is available on GoogleCloudPlatform/cloud-provider-gdc.", res.stdout)
+
+    def test_stage1_runs_preflight_tag_check_before_building_images(self):
+        with open(STAGE1_BUILD_SH, encoding="utf-8") as f:
+            content = f.read()
+        preflight_idx = content.find("preflight_check_release_tags")
+        build_idx = content.find("make -C \"${EXT_DIR}\" docker-images")
+        self.assertGreater(preflight_idx, 0, "Stage 1 must invoke preflight_check_release_tags")
+        self.assertGreater(build_idx, preflight_idx, "preflight_check_release_tags must run before docker-images build")
 
 
 if __name__ == "__main__":

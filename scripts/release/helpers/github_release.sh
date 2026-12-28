@@ -9,6 +9,75 @@
 BOT_COMMIT_AUTHOR_NAME="${BOT_COMMIT_AUTHOR_NAME:-github-actions[bot]}"
 BOT_COMMIT_AUTHOR_EMAIL="${BOT_COMMIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
 
+# Verifies that `refs/tags/<release_ver>` in `<work_dir>` either does not exist yet
+# or already points to an identical tree as `<target_commit_sha>` (ignoring `VERSION`).
+# Fails fast with a `::error::` annotation if a protected release tag already exists
+# with different code, preventing wasted multi-hour E2E runs and Stage 8 failures.
+verify_release_tag_available() {
+  local work_dir="$1"
+  local repo_slug="$2"
+  local release_ver="$3"
+  local target_commit_sha="$4"
+
+  if [[ -z "${release_ver}" ]]; then
+    echo "::error::Target release version is empty for ${repo_slug}." >&2
+    return 1
+  fi
+
+  if ! git -C "${work_dir}" rev-parse -q --verify "refs/tags/${release_ver}" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local resolved_target_sha
+  resolved_target_sha="$(git -C "${work_dir}" rev-parse --verify "${target_commit_sha}^{commit}" 2>/dev/null || echo "${target_commit_sha}")"
+
+  if git -C "${work_dir}" diff --quiet "refs/tags/${release_ver}" "${resolved_target_sha}" -- . ':!VERSION'; then
+    return 0
+  fi
+
+  local existing_sha
+  existing_sha="$(git -C "${work_dir}" rev-parse "refs/tags/${release_ver}^{commit}" 2>/dev/null || echo "unknown")"
+  echo "::error::Tag ${release_ver} already exists on ${repo_slug} at ${existing_sha}, which differs from certified commit ${resolved_target_sha}. Refusing to overwrite protected release tag; bump VERSION (or merge any pending VERSION bump PR) and retry." >&2
+  return 1
+}
+
+# Stage 1 preflight check for release mode: validates every component scheduled for
+# release before building images or running E2E tests.
+# Arguments are 4-tuples: <work_dir> <repo_url_or_slug> <release_ver> <needs_release>
+# Checks all components so every colliding tag is reported in a single run.
+preflight_check_release_tags() {
+  if (( $# % 4 != 0 )); then
+    echo "::error::preflight_check_release_tags expects arguments in 4-tuples (<work_dir> <repo> <release_ver> <needs_release>)." >&2
+    return 1
+  fi
+
+  local failed=0
+  while [[ $# -ge 4 ]]; do
+    local work_dir="$1"
+    local repo_ref="$2"
+    local release_ver="$3"
+    local needs_release="$4"
+    shift 4
+
+    if [[ "${needs_release}" != "true" ]]; then
+      continue
+    fi
+
+    local repo_slug="${repo_ref#https://github.com/}"
+    repo_slug="${repo_slug%.git}"
+
+    if ! verify_release_tag_available "${work_dir}" "${repo_slug}" "${release_ver}" "HEAD"; then
+      failed=1
+    elif git -C "${work_dir}" rev-parse -q --verify "refs/tags/${release_ver}" >/dev/null 2>&1; then
+      echo "Tag ${release_ver} already exists on ${repo_slug} with matching content; Stage 8 will reuse it idempotently."
+    else
+      echo "Tag ${release_ver} is available on ${repo_slug}."
+    fi
+  done
+
+  return "${failed}"
+}
+
 # Ensures `refs/tags/<release_ver>` exists on `<repo_slug>` pointing to `<tag_commit_sha>`.
 # - Never pushes to `refs/heads/*` and never force-updates an existing tag (so org tag
 #   immutability rulesets such as `Prevent changes on release tags` are respected).
@@ -23,14 +92,9 @@ ensure_release_tag() {
   local push_token="$5"
 
   if git -C "${work_dir}" rev-parse -q --verify "refs/tags/${release_ver}" >/dev/null 2>&1; then
-    if git -C "${work_dir}" diff --quiet "refs/tags/${release_ver}" "${tag_commit_sha}" -- . ':!VERSION'; then
-      echo "Tag ${release_ver} already exists on ${repo_slug} with matching content; skipping duplicate tag creation."
-      return 0
-    fi
-    local existing_sha
-    existing_sha="$(git -C "${work_dir}" rev-parse "refs/tags/${release_ver}^{commit}" 2>/dev/null || echo "unknown")"
-    echo "::error::Tag ${release_ver} already exists on ${repo_slug} at ${existing_sha}, which differs from certified commit ${tag_commit_sha}. Refusing to overwrite protected release tag; merge any pending VERSION bump PR and retry." >&2
-    return 1
+    verify_release_tag_available "${work_dir}" "${repo_slug}" "${release_ver}" "${tag_commit_sha}" || return 1
+    echo "Tag ${release_ver} already exists on ${repo_slug} with matching content; skipping duplicate tag creation."
+    return 0
   fi
 
   echo "Creating tag ${release_ver} on ${repo_slug} at certified commit ${tag_commit_sha}..."
