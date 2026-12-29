@@ -9,6 +9,17 @@
 BOT_COMMIT_AUTHOR_NAME="${BOT_COMMIT_AUTHOR_NAME:-github-actions[bot]}"
 BOT_COMMIT_AUTHOR_EMAIL="${BOT_COMMIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
 
+# Normalizes a GitHub repository URL or host-prefixed slug to `<owner>/<repo>`.
+normalize_github_repo_slug() {
+  local repo_ref="$1"
+  repo_ref="${repo_ref#https://}"
+  repo_ref="${repo_ref#http://}"
+  repo_ref="${repo_ref#github.com/}"
+  repo_ref="${repo_ref%.git}"
+  repo_ref="${repo_ref%/}"
+  echo "${repo_ref}"
+}
+
 # Verifies that `refs/tags/<release_ver>` in `<work_dir>` either does not exist yet
 # or already points to an identical tree as `<target_commit_sha>` (ignoring `VERSION`).
 # Fails fast with a `::error::` annotation if a protected release tag already exists
@@ -63,8 +74,8 @@ preflight_check_release_tags() {
       continue
     fi
 
-    local repo_slug="${repo_ref#https://github.com/}"
-    repo_slug="${repo_slug%.git}"
+    local repo_slug
+    repo_slug="$(normalize_github_repo_slug "${repo_ref}")"
 
     if ! verify_release_tag_available "${work_dir}" "${repo_slug}" "${release_ver}" "HEAD"; then
       failed=1
@@ -105,6 +116,183 @@ ensure_release_tag() {
     echo "::error::Failed to create tag ${release_ver} on ${repo_slug} at ${tag_commit_sha}: ${resp}" >&2
     return 1
   fi
+}
+
+# Prints the GitHub Release JSON object for `<release_ver>` (including draft releases,
+# which are omitted by `/releases/tags/<tag>`). Prints nothing and returns 0 when no
+# matching release exists; returns non-zero on unexpected API failures.
+get_github_release_json() {
+  local repo_slug="$1"
+  local release_ver="$2"
+  local push_token="${3:-}"
+
+  local resp status=0
+  resp="$(GH_TOKEN="${push_token}" gh api "repos/${repo_slug}/releases/tags/${release_ver}" 2>&1)" || status=$?
+  if [[ "${status}" -eq 0 ]]; then
+    printf '%s\n' "${resp}"
+    return 0
+  fi
+  if [[ "${resp}" != *"404"* && "${resp}" != *"Not Found"* ]]; then
+    echo "::error::Failed to query GitHub Release ${release_ver} on ${repo_slug}: ${resp}" >&2
+    return 1
+  fi
+
+  local list_resp
+  if ! list_resp="$(GH_TOKEN="${push_token}" gh api --paginate "repos/${repo_slug}/releases?per_page=100" 2>&1)"; then
+    echo "::error::Failed to list GitHub Releases on ${repo_slug} while checking for draft ${release_ver}: ${list_resp}" >&2
+    return 1
+  fi
+
+  jq -cs --arg tag "${release_ver}" '[.[][] | select(.tag_name == $tag)] | .[0] // empty' <<< "${list_resp}"
+}
+
+# Creates or updates the GitHub Release for an already-created tag `<release_ver>`.
+# - When `create_as_draft=true` (used for the extension provider so Stage 9 can attach
+#   `component-descriptor.yaml` before GitHub Immutable Releases locks the release),
+#   new releases are created with `--draft` and existing drafts stay drafts.
+# - Existing published immutable releases are left untouched with a warning so reruns
+#   do not fail with HTTP 422.
+create_or_update_github_release() {
+  local repo_ref="$1"
+  local release_ver="$2"
+  local notes_file="$3"
+  local push_token="$4"
+  local create_as_draft="${5:-false}"
+
+  local repo_slug
+  repo_slug="$(normalize_github_repo_slug "${repo_ref}")"
+
+  local release_json
+  release_json="$(get_github_release_json "${repo_slug}" "${release_ver}" "${push_token}")" || return 1
+
+  if [[ -z "${release_json}" ]]; then
+    local create_args=(
+      release create "${release_ver}"
+      --repo "${repo_slug}"
+      --verify-tag
+      --title "${release_ver}"
+      --notes-file "${notes_file}"
+    )
+    if [[ "${create_as_draft}" == "true" ]]; then
+      create_args+=(--draft)
+    fi
+    GH_TOKEN="${push_token}" gh "${create_args[@]}"
+    return 0
+  fi
+
+  local is_draft is_immutable
+  is_draft="$(jq -r '.draft // false' <<< "${release_json}")"
+  is_immutable="$(jq -r '.immutable // false' <<< "${release_json}")"
+
+  if [[ "${is_immutable}" == "true" ]]; then
+    echo "::warning::GitHub Release ${release_ver} on ${repo_slug} is immutable; skipping release edit." >&2
+    return 0
+  fi
+
+  local edit_args=(
+    release edit "${release_ver}"
+    --repo "${repo_slug}"
+    --title "${release_ver}"
+    --notes-file "${notes_file}"
+  )
+  if [[ "${is_draft}" == "true" && "${create_as_draft}" == "true" ]]; then
+    edit_args+=(--draft)
+  elif [[ "${is_draft}" == "true" && "${create_as_draft}" != "true" ]]; then
+    edit_args+=(--draft=false)
+  fi
+  GH_TOKEN="${push_token}" gh "${edit_args[@]}"
+}
+
+# Uploads `<asset_path>` to GitHub Release `<release_ver>` and publishes the release
+# via `--draft=false` when it is currently a draft (locking it only after the asset is
+# attached on repositories with GitHub Immutable Releases enabled).
+# Already-published immutable releases cannot accept asset edits; emit a clear warning
+# (or info message if the asset is already present) and succeed so the canonical OCI
+# OCM component descriptor remains the source of truth.
+attach_asset_and_publish_github_release() {
+  local repo_ref="$1"
+  local release_ver="$2"
+  local asset_path="$3"
+  local push_token="$4"
+
+  if [[ ! -f "${asset_path}" ]]; then
+    echo "::error::Release asset file not found: ${asset_path}" >&2
+    return 1
+  fi
+
+  local repo_slug asset_name
+  repo_slug="$(normalize_github_repo_slug "${repo_ref}")"
+  asset_name="$(basename "${asset_path}")"
+
+  local release_json
+  release_json="$(get_github_release_json "${repo_slug}" "${release_ver}" "${push_token}")" || return 1
+  if [[ -z "${release_json}" ]]; then
+    echo "::error::GitHub Release ${release_ver} was not found on ${repo_slug}; cannot attach ${asset_name}." >&2
+    return 1
+  fi
+
+  local is_draft is_immutable has_asset
+  is_draft="$(jq -r '.draft // false' <<< "${release_json}")"
+  is_immutable="$(jq -r '.immutable // false' <<< "${release_json}")"
+  has_asset="$(jq -r --arg name "${asset_name}" 'any((.assets // [])[]; .name == $name)' <<< "${release_json}")"
+
+  if [[ "${is_immutable}" == "true" ]]; then
+    if [[ "${has_asset}" == "true" ]]; then
+      echo "GitHub Release ${release_ver} on ${repo_slug} is immutable and already contains ${asset_name}; skipping upload."
+    else
+      echo "::warning::GitHub Release ${release_ver} on ${repo_slug} is already published and immutable; cannot attach ${asset_name}. The canonical OCM component descriptor is published in the OCI registry." >&2
+    fi
+    return 0
+  fi
+
+  GH_TOKEN="${push_token}" gh release upload "${release_ver}" "${asset_path}" \
+    --repo "${repo_slug}" --clobber
+
+  if [[ "${is_draft}" == "true" ]]; then
+    GH_TOKEN="${push_token}" gh release edit "${release_ver}" \
+      --repo "${repo_slug}" --draft=false
+    echo "Published GitHub Release ${release_ver} on ${repo_slug} after attaching ${asset_name}."
+  else
+    echo "Attached ${asset_name} to published GitHub Release ${release_ver} on ${repo_slug}."
+  fi
+}
+
+# Returns 0 when GitHub Release `<tag>` is published and either already includes
+# `<asset_name>` or is immutable (so `<asset_name>` can no longer be attached).
+# Returns 1 if the release is missing, still a draft, or published/mutable without
+# `<asset_name>` (or if querying the release fails).
+github_release_has_ocm_descriptor_or_immutable() {
+  local repo_ref="$1"
+  local tag="$2"
+  local push_token="${3:-}"
+  local asset_name="${4:-component-descriptor.yaml}"
+
+  if [[ -z "${tag}" ]] || ! command -v gh >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local repo_slug release_json
+  repo_slug="$(normalize_github_repo_slug "${repo_ref}")"
+  if ! release_json="$(get_github_release_json "${repo_slug}" "${tag}" "${push_token}")" || [[ -z "${release_json}" ]]; then
+    return 1
+  fi
+
+  local is_draft is_immutable has_asset
+  is_draft="$(jq -r '.draft // false' <<< "${release_json}")"
+  is_immutable="$(jq -r '.immutable // false' <<< "${release_json}")"
+  has_asset="$(jq -r --arg name "${asset_name}" 'any((.assets // [])[]; .name == $name)' <<< "${release_json}")"
+
+  if [[ "${is_draft}" == "true" ]]; then
+    return 1
+  fi
+  if [[ "${has_asset}" == "true" ]]; then
+    return 0
+  fi
+  if [[ "${is_immutable}" == "true" ]]; then
+    echo "Release ${tag} on ${repo_slug} is already published and immutable without ${asset_name}; skipping duplicate release promotion."
+    return 0
+  fi
+  return 1
 }
 
 # Builds a GitHub GraphQL `createCommitOnBranch` JSON payload from staged files.

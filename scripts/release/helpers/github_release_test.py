@@ -17,6 +17,8 @@ import unittest
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 GITHUB_RELEASE_SH = os.path.join(REPO_ROOT, "scripts", "release", "helpers", "github_release.sh")
 STAGE1_BUILD_SH = os.path.join(REPO_ROOT, "scripts", "release", "1-build_and_push_artifacts.sh")
+STAGE8_PUBLISH_SH = os.path.join(REPO_ROOT, "scripts", "release", "8-publish_release_artifacts.sh")
+RELEASE_WORKFLOW_YAML = os.path.join(REPO_ROOT, ".github", "workflows", "release-pipeline.yaml")
 
 
 MOCK_GH_SCRIPT = """#!/usr/bin/env python3
@@ -91,6 +93,42 @@ if args[:2] == ["api", "graphql"]:
             }
         }
     }) + "\\n")
+    sys.exit(0)
+
+# gh api repos/.../releases/tags/<tag>
+if args[:1] == ["api"] and any("/releases/tags/" in a for a in args):
+    if config.get("release_api_error"):
+        sys.stderr.write(config["release_api_error"] + "\\n")
+        sys.exit(1)
+    endpoint = next(a for a in args if "/releases/tags/" in a)
+    tag = endpoint.split("/releases/tags/", 1)[1]
+    rel = config.get("releases_by_tag", {}).get(tag)
+    if rel is not None and not rel.get("draft", False):
+        sys.stdout.write(json.dumps(rel) + "\\n")
+        sys.exit(0)
+    sys.stderr.write("gh: Not Found (HTTP 404)\\n")
+    sys.exit(1)
+
+# gh api --paginate repos/.../releases?per_page=100
+if args[:1] == ["api"] and any("/releases?per_page=" in a for a in args):
+    if config.get("release_list_error"):
+        sys.stderr.write(config["release_list_error"] + "\\n")
+        sys.exit(1)
+    pages = config.get("release_pages")
+    if pages is not None:
+        for page in pages:
+            sys.stdout.write(json.dumps(page) + "\\n")
+    else:
+        sys.stdout.write(json.dumps(list(config.get("releases_by_tag", {}).values())) + "\\n")
+    sys.exit(0)
+
+# gh release create / edit / upload
+if args[:2] in (["release", "create"], ["release", "edit"], ["release", "upload"]):
+    key = f"fail_release_{args[1]}"
+    if config.get(key):
+        sys.stderr.write(config[key] + "\\n")
+        sys.exit(1)
+    sys.stdout.write("https://github.com/gardener/example/releases/tag/v0.5.12\\n")
     sys.exit(0)
 
 # gh pr list
@@ -469,6 +507,226 @@ class GitHubReleaseHelpersTest(unittest.TestCase):
         build_idx = content.find("make -C \"${EXT_DIR}\" docker-images")
         self.assertGreater(preflight_idx, 0, "Stage 1 must invoke preflight_check_release_tags")
         self.assertGreater(build_idx, preflight_idx, "preflight_check_release_tags must run before docker-images build")
+
+    def _make_notes_file(self) -> str:
+        notes = os.path.join(self.tmp.name, "notes.md")
+        with open(notes, "w", encoding="utf-8") as f:
+            f.write("## Release notes\n")
+        return notes
+
+    def test_create_github_release_creates_draft_and_normalizes_slug(self):
+        notes = self._make_notes_file()
+        self._write_config({})
+        res = self._run_bash(
+            f'create_or_update_github_release '
+            f'"github.com/gardener/gardener-extension-provider-gdc" "v0.5.12" "{notes}" "tok" "true"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        calls = self._read_calls()
+        create_calls = [c for c in calls if c["args"][:2] == ["release", "create"]]
+        self.assertEqual(len(create_calls), 1)
+        args = create_calls[0]["args"]
+        self.assertIn("--draft", args)
+        self.assertIn("--verify-tag", args)
+        self.assertEqual(args[args.index("--repo") + 1], "gardener/gardener-extension-provider-gdc")
+
+    def test_create_github_release_publishes_directly_when_not_draft(self):
+        notes = self._make_notes_file()
+        self._write_config({})
+        res = self._run_bash(
+            f'create_or_update_github_release '
+            f'"https://github.com/gardener/machine-controller-manager-provider-gdc.git" "v0.5.12" "{notes}" "tok" "false"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        create_calls = [c for c in self._read_calls() if c["args"][:2] == ["release", "create"]]
+        self.assertEqual(len(create_calls), 1)
+        args = create_calls[0]["args"]
+        self.assertNotIn("--draft", args)
+        self.assertEqual(args[args.index("--repo") + 1], "gardener/machine-controller-manager-provider-gdc")
+
+    def test_create_github_release_updates_existing_draft_across_pages(self):
+        notes = self._make_notes_file()
+        self._write_config({
+            "release_pages": [
+                [{"tag_name": "v0.5.11", "draft": False, "immutable": True, "assets": []}],
+                [{"tag_name": "v0.5.12", "draft": True, "immutable": False, "assets": []}],
+            ]
+        })
+        res = self._run_bash(
+            f'create_or_update_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.12" "{notes}" "tok" "true"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        calls = self._read_calls()
+        self.assertEqual([c for c in calls if c["args"][:2] == ["release", "create"]], [])
+        edit_calls = [c for c in calls if c["args"][:2] == ["release", "edit"]]
+        self.assertEqual(len(edit_calls), 1)
+        self.assertIn("--draft", edit_calls[0]["args"])
+
+    def test_create_github_release_skips_immutable_release_with_warning(self):
+        notes = self._make_notes_file()
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.11": {"tag_name": "v0.5.11", "draft": False, "immutable": True, "assets": []},
+            }
+        })
+        res = self._run_bash(
+            f'create_or_update_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.11" "{notes}" "tok" "true"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("::warning::", res.stderr)
+        self.assertIn("immutable", res.stderr)
+        calls = self._read_calls()
+        self.assertEqual([c for c in calls if c["args"][:2] in (["release", "create"], ["release", "edit"])], [])
+
+    def test_create_github_release_publishes_existing_draft_when_draft_disabled(self):
+        notes = self._make_notes_file()
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.12": {"tag_name": "v0.5.12", "draft": True, "immutable": False, "assets": []},
+            }
+        })
+        res = self._run_bash(
+            f'create_or_update_github_release '
+            f'"gardener/machine-controller-manager-provider-gdc" "v0.5.12" "{notes}" "tok" "false"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        edit_calls = [c for c in self._read_calls() if c["args"][:2] == ["release", "edit"]]
+        self.assertEqual(len(edit_calls), 1)
+        self.assertIn("--draft=false", edit_calls[0]["args"])
+
+    def test_attach_asset_uploads_then_publishes_draft_release(self):
+        asset = os.path.join(self.tmp.name, "component-descriptor.yaml")
+        with open(asset, "w", encoding="utf-8") as f:
+            f.write("component: {}\n")
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.12": {"tag_name": "v0.5.12", "draft": True, "immutable": False, "assets": []},
+            }
+        })
+        res = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"github.com/gardener/gardener-extension-provider-gdc" "v0.5.12" "{asset}" "tok"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        release_calls = [c["args"] for c in self._read_calls() if c["args"][:1] == ["release"]]
+        self.assertEqual(len(release_calls), 2)
+        self.assertEqual(release_calls[0][:2], ["release", "upload"])
+        self.assertIn("--clobber", release_calls[0])
+        self.assertEqual(release_calls[0][release_calls[0].index("--repo") + 1], "gardener/gardener-extension-provider-gdc")
+        self.assertEqual(release_calls[1][:2], ["release", "edit"])
+        self.assertIn("--draft=false", release_calls[1])
+        self.assertIn("Published GitHub Release v0.5.12", res.stdout)
+
+    def test_attach_asset_warns_and_succeeds_for_immutable_release_without_asset(self):
+        asset = os.path.join(self.tmp.name, "component-descriptor.yaml")
+        with open(asset, "w", encoding="utf-8") as f:
+            f.write("component: {}\n")
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.11": {"tag_name": "v0.5.11", "draft": False, "immutable": True, "assets": []},
+            }
+        })
+        res = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"github.com/gardener/gardener-extension-provider-gdc" "v0.5.11" "{asset}" "tok"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("::warning::", res.stderr)
+        self.assertIn("immutable", res.stderr)
+        self.assertEqual([c for c in self._read_calls() if c["args"][:1] == ["release"]], [])
+
+    def test_attach_asset_skips_quietly_for_immutable_release_with_asset(self):
+        asset = os.path.join(self.tmp.name, "component-descriptor.yaml")
+        with open(asset, "w", encoding="utf-8") as f:
+            f.write("component: {}\n")
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.12": {
+                    "tag_name": "v0.5.12",
+                    "draft": False,
+                    "immutable": True,
+                    "assets": [{"name": "component-descriptor.yaml"}],
+                },
+            }
+        })
+        res = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.12" "{asset}" "tok"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(res.stderr, "")
+        self.assertIn("already contains component-descriptor.yaml", res.stdout)
+        self.assertEqual([c for c in self._read_calls() if c["args"][:1] == ["release"]], [])
+
+    def test_attach_asset_uploads_without_publish_for_mutable_published_release(self):
+        asset = os.path.join(self.tmp.name, "component-descriptor.yaml")
+        with open(asset, "w", encoding="utf-8") as f:
+            f.write("component: {}\n")
+        self._write_config({
+            "releases_by_tag": {
+                "v0.5.10": {"tag_name": "v0.5.10", "draft": False, "immutable": False, "assets": []},
+            }
+        })
+        res = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.10" "{asset}" "tok"'
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        release_calls = [c["args"] for c in self._read_calls() if c["args"][:1] == ["release"]]
+        self.assertEqual(len(release_calls), 1)
+        self.assertEqual(release_calls[0][:2], ["release", "upload"])
+
+    def test_attach_asset_fails_on_missing_release_or_api_error(self):
+        asset = os.path.join(self.tmp.name, "component-descriptor.yaml")
+        with open(asset, "w", encoding="utf-8") as f:
+            f.write("component: {}\n")
+        self._write_config({})
+        res_missing = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.99" "{asset}" "tok"'
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+        self.assertIn("was not found", res_missing.stderr)
+
+        self._write_config({"release_api_error": "gh: Internal Server Error (HTTP 500)"})
+        res_err = self._run_bash(
+            f'attach_asset_and_publish_github_release '
+            f'"gardener/gardener-extension-provider-gdc" "v0.5.12" "{asset}" "tok"'
+        )
+        self.assertNotEqual(res_err.returncode, 0)
+        self.assertIn("HTTP 500", res_err.stderr)
+
+    def test_release_has_ocm_descriptor_or_immutable_states(self):
+        cases = [
+            ("published_with_asset", {"tag_name": "v1", "draft": False, "immutable": False, "assets": [{"name": "component-descriptor.yaml"}]}, 0),
+            ("immutable_without_asset", {"tag_name": "v1", "draft": False, "immutable": True, "assets": []}, 0),
+            ("draft_with_asset", {"tag_name": "v1", "draft": True, "immutable": False, "assets": [{"name": "component-descriptor.yaml"}]}, 1),
+            ("mutable_without_asset", {"tag_name": "v1", "draft": False, "immutable": False, "assets": []}, 1),
+            ("missing", None, 1),
+        ]
+        for label, rel, expected_rc in cases:
+            with self.subTest(label=label):
+                cfg = {"releases_by_tag": {"v1": rel}} if rel is not None else {}
+                self._write_config(cfg)
+                res = self._run_bash(
+                    'github_release_has_ocm_descriptor_or_immutable '
+                    '"https://github.com/gardener/gardener-extension-provider-gdc.git" "v1" "tok"'
+                )
+                self.assertEqual(res.returncode, expected_rc, msg=f"stdout={res.stdout} stderr={res.stderr}")
+
+    def test_stage8_and_workflow_wire_draft_release_before_publish(self):
+        with open(STAGE8_PUBLISH_SH, encoding="utf-8") as f:
+            stage8 = f.read()
+        self.assertEqual(stage8.count('CREATE_GITHUB_RELEASE_AS_DRAFT="true"'), 1)
+        self.assertIn('CREATE_GITHUB_RELEASE_AS_DRAFT="true" tag_and_bump_gdc_repository', stage8)
+        self.assertIn("create_or_update_github_release", stage8)
+
+        with open(RELEASE_WORKFLOW_YAML, encoding="utf-8") as f:
+            workflow = f.read()
+        self.assertIn("steps.ocm_publish.outcome == 'success'", workflow)
+        self.assertIn("attach_asset_and_publish_github_release", workflow)
 
 
 if __name__ == "__main__":
