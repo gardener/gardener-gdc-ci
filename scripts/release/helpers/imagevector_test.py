@@ -821,6 +821,12 @@ class ImageVectorHelpersTest(unittest.TestCase):
                         sys.exit(0)
                     if args[:2] == ["release", "view"]:
                         sys.exit(1)
+                    if args[:1] == ["api"] and any("/releases/tags/" in a for a in args):
+                        sys.stderr.write("gh: Not Found (HTTP 404)\\n")
+                        sys.exit(1)
+                    if args[:1] == ["api"] and any("/releases?per_page=" in a for a in args):
+                        print("[]")
+                        sys.exit(0)
                     if args[:2] in (["release", "create"], ["release", "edit"]):
                         sys.exit(0)
                     if args[:2] == ["pr", "list"]:

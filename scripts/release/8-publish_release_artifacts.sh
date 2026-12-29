@@ -346,18 +346,15 @@ tag_and_bump_gdc_repository() {
   ensure_release_tag "${work_dir}" "${repo_slug}" "${release_ver}" "${tag_commit_sha}" "${push_token}"
 
   # 2. Create or update GitHub Release referencing the verified tag.
-  if ! GH_TOKEN="${push_token}" gh release view "${release_ver}" --repo "${repo_slug}" >/dev/null 2>&1; then
-    GH_TOKEN="${push_token}" gh release create "${release_ver}" \
-      --repo "${repo_slug}" \
-      --verify-tag \
-      --title "${release_ver}" \
-      --notes-file "${notes_file}"
-  else
-    GH_TOKEN="${push_token}" gh release edit "${release_ver}" \
-      --repo "${repo_slug}" \
-      --title "${release_ver}" \
-      --notes-file "${notes_file}"
-  fi
+  #    Set CREATE_GITHUB_RELEASE_AS_DRAFT=true for releases that need Stage 9 assets
+  #    (such as component-descriptor.yaml) attached before publishing and locking under
+  #    GitHub Immutable Releases.
+  create_or_update_github_release \
+    "${repo_slug}" \
+    "${release_ver}" \
+    "${notes_file}" \
+    "${push_token}" \
+    "${CREATE_GITHUB_RELEASE_AS_DRAFT:-false}"
 
   # 3. Open (or update) a post-release bump PR via GraphQL createCommitOnBranch so branch
   #    protection rulesets (pull_request, update, required_signatures) are respected.
@@ -551,9 +548,11 @@ if [[ "${RELEASE_MODE}" == "release" ]]; then
       EXT_NOTES_ARGS+=(--subcomponent-notes "${CCM_SUBCOMPONENT_NOTES}")
     fi
 
-    # Final step: Tag the exact certified commit, create GitHub Release with cascaded
-    # release notes, and open a post-release PR updating VERSION and imagevector/images.yaml.
-    tag_and_bump_gdc_repository \
+    # Final step: Tag the exact certified commit, create a draft GitHub Release with
+    # cascaded release notes (published in Stage 9 after attaching component-descriptor.yaml
+    # so GitHub Immutable Releases locks the release with its asset), and open a
+    # post-release PR updating VERSION and imagevector/images.yaml.
+    CREATE_GITHUB_RELEASE_AS_DRAFT="true" tag_and_bump_gdc_repository \
       "${EXT_REPO}" \
       "${EXT_REF}" \
       "${EXT_COMMIT_SHA}" \

@@ -503,9 +503,9 @@ jobs:
             --blobs-dir /tmp/gardener-gdc-release/ocm/blobs.d \
             --on-exist overwrite
 
-      - name: Attach Component Descriptor to Extension GitHub Release
+      - name: Attach Component Descriptor and Publish Extension GitHub Release
         id: ocm_release_asset
-        if: steps.ocm_finalize.outcome == 'success' && steps.ocm_inputs.outputs.attach == 'true'
+        if: success() && steps.ocm_publish.outcome == 'success' && steps.ocm_inputs.outputs.attach == 'true'
         env:
           # The extension provider lives in a separate repository, so GITHUB_TOKEN
           # (scoped to gardener-gdc-ci) cannot edit its release; use the release PAT.
@@ -513,9 +513,13 @@ jobs:
           EXT_REPO_SLUG: ${{ steps.ocm_inputs.outputs.source_repository }}
           EXT_RELEASE_VERSION: ${{ steps.ocm_inputs.outputs.source_version }}
         run: |
-          gh release upload "${EXT_RELEASE_VERSION}" \
+          set -euo pipefail
+          source ./scripts/release/helpers/github_release.sh
+          attach_asset_and_publish_github_release \
+            "${EXT_REPO_SLUG}" \
+            "${EXT_RELEASE_VERSION}" \
             /tmp/gardener-gdc-release/ocm/component-descriptor.yaml \
-            --repo "${EXT_REPO_SLUG}" --clobber
+            "${GH_TOKEN}"
 
       - name: Stage 10 - Update Release Pipeline Dashboard & Summary
         if: always()
